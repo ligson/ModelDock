@@ -72,7 +72,7 @@
           ></a-card
         ><a-card v-if="shots.length > 1" title="队列进度" class="workbench-card queue-card"
           ><a-progress :percent="queuePercent" :status="queueStatus" /><div class="queue-summary"><strong>{{ queueCompleted }}/{{ shots.length }} 个分镜</strong><span>已耗时 {{ formatDuration(queueElapsed) }}</span><span v-if="queueEstimate > 0">预计还需 {{ formatDuration(queueEstimate) }}</span><span>后续：{{ composeStatus }}</span></div><a-steps v-if="currentJob" size="small" class="queue-steps" :current="currentStepIndex"><a-step v-for="step in currentJob.steps" :key="step.key" :title="step.label" :description="step.status === 'running' ? '进行中' : step.status === 'done' ? '已完成' : step.status === 'error' ? '失败' : '等待执行'" /></a-steps>
-          ><a-alert v-if="currentJob?.status === 'failed'" type="error" show-icon :message="`第 ${(activeBatch?.nextIndex || 0) + 1} 个分镜生成失败`" :description="currentJob.error || currentJob.message || '运行时没有返回具体原因'" style="margin-bottom: 14px"><template #action><a-button size="small" @click="retryCurrentScene">重试当前分镜</a-button></template></a-alert><a-list size="small" :data-source="shots"><template #renderItem="{ item, index }"><a-list-item><span class="queue-index">{{ index + 1 }}</span><a-list-item-meta :title="item.title" :description="item.status" /><span v-if="item.elapsedMs">{{ formatDuration(item.elapsedMs) }}</span><a-button v-if="item.status === '失败'" type="link" size="small" @click="retryScene(index)">重试</a-button></a-list-item></template></a-list
+          <a-alert v-if="currentJob?.status === 'failed'" type="error" show-icon :message="`第 ${(activeBatch?.nextIndex || 0) + 1} 个分镜生成失败`" :description="currentJob.error || currentJob.message || '运行时没有返回具体原因'" style="margin-bottom: 14px"><template #action><a-button size="small" @click="retryCurrentScene">重试当前分镜</a-button></template></a-alert><a-list size="small" :data-source="shots"><template #renderItem="{ item, index }"><a-list-item><span class="queue-index">{{ index + 1 }}</span><a-list-item-meta :title="item.title" :description="item.status" /><span v-if="item.elapsedMs">{{ formatDuration(item.elapsedMs) }}</span><a-button v-if="item.status === '失败'" type="link" size="small" @click="retryScene(index)">重试</a-button></a-list-item></template></a-list
           ></a-card
         ><a-card title="分镜草稿" class="workbench-card"
           ><a-empty
@@ -183,7 +183,7 @@ const selectedHistoryId = ref("");
 const currentJobId = ref("");
 const historyKey = "modeldock-short-video-history";
 const batchKey = "modeldock-short-video-batch";
-const activeBatch = ref<{ historyId: string; prompt: string; shots: Shot[]; nextIndex: number; startedAt: number; currentTitle?: string; currentJobId?: string }>();
+const activeBatch = ref<{ historyId: string; prompt: string; shots: Shot[]; nextIndex: number; startedAt: number; endedAt?: number; currentTitle?: string; currentJobId?: string }>();
 const activeBatchRunning = ref(false);
 const currentJob = ref<Awaited<ReturnType<typeof api.generationJob>>>();
 const composeStatus = ref("等待素材完成");
@@ -192,8 +192,8 @@ let clockTimer: number | undefined;
 let activePollTimer: number | undefined;
 const queueCompleted = computed(() => shots.value.filter(shot => shot.status === "已完成").length);
 const queuePercent = computed(() => shots.value.length ? Math.round((queueCompleted.value + (composeStatus.value === "已完成" ? 1 : 0)) / (shots.value.length + 1) * 100) : 0);
-const queueStatus = computed(() => jobError.value ? "exception" : queueCompleted.value === shots.value.length && shots.value.length > 1 ? "success" : "active");
-const queueElapsed = computed(() => activeBatch.value ? Math.max(0, clockNow.value - activeBatch.value.startedAt) : shots.value.reduce((sum, shot) => sum + (shot.elapsedMs || 0), 0));
+const queueStatus = computed(() => jobError.value || currentJob.value?.status === "failed" ? "exception" : queueCompleted.value === shots.value.length && shots.value.length > 1 && composeStatus.value === "已完成" ? "success" : "active");
+const queueElapsed = computed(() => activeBatch.value ? Math.max(0, (activeBatch.value.endedAt || clockNow.value) - activeBatch.value.startedAt) : shots.value.reduce((sum, shot) => sum + (shot.elapsedMs || 0), 0));
 const averageShotMs = computed(() => { const done = shots.value.filter(shot => shot.elapsedMs); return done.length ? done.reduce((sum, shot) => sum + (shot.elapsedMs || 0), 0) / done.length : 0; });
 const queueEstimate = computed(() => averageShotMs.value * Math.max(0, shots.value.length - queueCompleted.value));
 const currentStepIndex = computed(() => { const index = currentJob.value?.steps.findIndex(step => step.status === "running") ?? -1; return index >= 0 ? index : Math.max(0, (currentJob.value?.steps.length || 1) - 1); });
@@ -213,7 +213,7 @@ async function refreshActiveBatchStatus() {
     const state = await api.generationJob(activeBatch.value.currentJobId);
     currentJob.value = state;
     activeBatchRunning.value = state.status === "running";
-    if (!activeBatchRunning.value && state.status === "failed" && state.error && state.error.includes("服务重启")) activeBatch.value.currentJobId = undefined;
+    if (!activeBatchRunning.value && state.status === "failed") { activeBatch.value.endedAt = activeBatch.value.endedAt || Date.now(); activeBatch.value.currentJobId = undefined; persistBatch("paused"); }
   } catch { activeBatchRunning.value = false; }
 }
 let timer: number | undefined;
@@ -280,7 +280,7 @@ async function stopGeneration() {
     try { await api.stopGeneration(currentJobId.value); message.info("已请求停止当前分镜"); }
     catch (error) { message.error(error instanceof Error ? error.message : "停止任务失败"); }
   }
-  if (activeBatch.value) persistBatch("paused");
+  if (activeBatch.value) { activeBatch.value.endedAt = Date.now(); persistBatch("paused"); }
   generating.value = false;
   activeBatchRunning.value = false;
 }
@@ -313,9 +313,9 @@ async function batchGenerate() {
     composeStatus.value = "合成中";
     const composed = await api.composeMedia(artifacts);
     composeStatus.value = "已完成";
-    artifact.value = { type: "video", url: composed.artifactURL }; historyItem.artifactURL = composed.artifactURL; historyItem.status = "已完成"; localStorage.setItem(historyKey, JSON.stringify(history.value)); if (activeBatch.value) { persistBatch("completed"); } activeBatch.value = undefined; localStorage.removeItem(batchKey);
+    artifact.value = { type: "video", url: composed.artifactURL }; historyItem.artifactURL = composed.artifactURL; historyItem.status = "已完成"; localStorage.setItem(historyKey, JSON.stringify(history.value)); if (activeBatch.value) { activeBatch.value.endedAt = Date.now(); persistBatch("completed"); } activeBatch.value = undefined; localStorage.removeItem(batchKey);
   } catch (error) {
-    if (activeBatch.value && !generating.value) { historyItem.status = "已暂停"; localStorage.setItem(historyKey, JSON.stringify(history.value)); persistBatch("paused"); }
+    if (activeBatch.value && !generating.value) { historyItem.status = "已暂停"; activeBatch.value.endedAt = Date.now(); localStorage.setItem(historyKey, JSON.stringify(history.value)); persistBatch("paused"); }
     else { jobError.value = error instanceof Error ? error.message : "批量生成失败"; historyItem.status = "失败"; localStorage.setItem(historyKey, JSON.stringify(history.value)); }
   } finally { generating.value = false; }
 }
