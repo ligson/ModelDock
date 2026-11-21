@@ -1,7 +1,7 @@
 <template>
   <div class="page media-workbench">
     <a-page-header title="短视频工作台" sub-title="快速完成一条可发布的视频" />
-    ><a-row :gutter="18"
+    <a-row :gutter="18"
       ><a-col :xs="24" :lg="16"
         ><a-card title="创作输入"
           ><a-textarea
@@ -30,7 +30,7 @@
               type="primary"
               :loading="generating"
               :disabled="!brief.trim() || !videoModel"
-              @click="generateVideo"
+              @click="startGeneration"
               ><VideoCameraOutlined />生成视频素材</a-button
             ></a-space
           ><a-typography-text v-if="!videoModel" type="warning"
@@ -72,7 +72,7 @@
                 ><a-list-item-meta
                   :title="`镜头 ${index + 1} · ${item.title}`"
                   :description="item.detail"
-                /><a-tag>{{ item.status }}</a-tag></a-list-item
+                /><a-tag>{{ item.status }}</a-tag><a v-if="item.artifactURL" :href="item.artifactURL" target="_blank">查看片段</a></a-list-item
               ></template
             ></a-list
           ></a-card
@@ -130,7 +130,7 @@ import { message } from "ant-design-vue";
 import { VideoCameraOutlined } from "@ant-design/icons-vue";
 import { api } from "../../services/api";
 import type { ModelManifest } from "../../types/api";
-type Shot = { title: string; detail: string; status: string };
+type Shot = { title: string; detail: string; status: string; artifactURL?: string };
 const brief = ref("");
 const format = ref("竖屏 9:16");
 const duration = ref("5 秒");
@@ -205,6 +205,48 @@ function parseScript() {
   }
   if (parsed.length) { shots.value = parsed; targetDuration.value = detectedDuration; }
 }
+async function waitForVideo(promptText: string) {
+  const submitted = await api.generate(videoModel.value, promptText, "", {
+    modality: "video",
+    videoPreset: videoPreset.value,
+    size: format.value.includes("9:16") ? "576x1024" : format.value.includes("16:9") ? "1024x576" : "768x768",
+  });
+  if (submitted.status === "not_ready") throw new Error(submitted.message || "视频模型不可用");
+  return await new Promise<string>((resolve, reject) => {
+    let poll: number | undefined;
+    const check = async () => {
+      try {
+        const state = await api.generationJob(submitted.id);
+        if (state.status === "completed") { if (poll) window.clearInterval(poll); resolve(state.artifactURL || ""); }
+        else if (state.status === "failed") { if (poll) window.clearInterval(poll); reject(new Error(state.error || state.message || "生成失败")); }
+      } catch (error) { if (poll) window.clearInterval(poll); reject(error); }
+    };
+    void check();
+    poll = window.setInterval(check, 1000);
+  });
+}
+async function startGeneration() {
+  if (shots.value.length > 1) return batchGenerate();
+  return generateVideo();
+}
+async function batchGenerate() {
+  if (!brief.value.trim() || !videoModel.value) { message.warning(!brief.value.trim() ? "请先填写创作内容" : "请选择视频生成模型"); return; }
+  generating.value = true; jobError.value = ""; artifact.value = undefined;
+  const historyItem: HistoryItem = { id: `video-${Date.now()}`, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: `${targetDuration.value} 秒`, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "排队中" };
+  history.value.unshift(historyItem); history.value = history.value.slice(0, 50); selectedHistoryId.value = historyItem.id; localStorage.setItem(historyKey, JSON.stringify(history.value));
+  const artifacts: string[] = [];
+  try {
+    for (let index = 0; index < shots.value.length; index += 1) {
+      const shot = shots.value[index]; shot.status = `生成中（${index + 1}/${shots.value.length}）`;
+      const url = await waitForVideo(shot.detail); shot.artifactURL = url; shot.status = "已完成"; artifacts.push(url);
+      historyItem.status = `已完成 ${index + 1}/${shots.value.length}`; localStorage.setItem(historyKey, JSON.stringify(history.value));
+    }
+    const composed = await api.composeMedia(artifacts);
+    artifact.value = { type: "video", url: composed.artifactURL }; historyItem.artifactURL = composed.artifactURL; historyItem.status = "已完成"; localStorage.setItem(historyKey, JSON.stringify(history.value));
+  } catch (error) {
+    jobError.value = error instanceof Error ? error.message : "批量生成失败"; historyItem.status = "失败"; localStorage.setItem(historyKey, JSON.stringify(history.value));
+  } finally { generating.value = false; }
+}
 async function generateVideo() {
   if (!brief.value.trim() || !videoModel.value) {
     message.warning(
@@ -221,15 +263,7 @@ async function generateVideo() {
   selectedHistoryId.value = historyItem.id;
   localStorage.setItem(historyKey, JSON.stringify(history.value));
   try {
-    const submitted = await api.generate(videoModel.value, brief.value, "", {
-      modality: "video",
-      videoPreset: videoPreset.value,
-      size: format.value.includes("9:16")
-        ? "576x1024"
-        : format.value.includes("16:9")
-          ? "1024x576"
-          : "768x768",
-    });
+    const submitted = await api.generate(videoModel.value, brief.value, "", { modality: "video", videoPreset: videoPreset.value, size: format.value.includes("9:16") ? "576x1024" : format.value.includes("16:9") ? "1024x576" : "768x768" });
     if (submitted.status === "not_ready")
       throw new Error(submitted.message || "视频模型不可用");
     const read = async () => {

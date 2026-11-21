@@ -168,6 +168,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/generate/jobs/", s.generationJob)
 	mux.HandleFunc("/api/uploads", s.upload)
 	mux.HandleFunc("/api/artifacts/", s.artifact)
+	mux.HandleFunc("/api/media/compose", s.composeMedia)
 	mux.HandleFunc("/api/runtime/plan", s.runtimePlan)
 	mux.HandleFunc("/api/runtime", s.runtime)
 	mux.HandleFunc("/api/runtime/engines", s.runtimeEngines)
@@ -1789,6 +1790,82 @@ func (s *Server) artifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeFile(w, r, path)
+}
+
+// composeMedia joins artifacts produced by the generation queue. The client
+// sends artifact URLs, but only their safe basename is used under the ModelDock
+// output directory.
+func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		Artifacts []string `json:"artifacts"`
+	}
+	if json.NewDecoder(r.Body).Decode(&in) != nil || len(in.Artifacts) < 2 {
+		http.Error(w, "至少需要两个视频片段", http.StatusBadRequest)
+		return
+	}
+	engine := discoverFFmpegEngine(s.DB.Setting(r.Context(), "runtime.ffmpeg.path", ""))
+	if !engine.Installed {
+		http.Error(w, "未发现 ffmpeg，请先在运行时设置中准备 ffmpeg", http.StatusBadRequest)
+		return
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	outDir := filepath.Join(cache, "ModelDock", "outputs")
+	if err = os.MkdirAll(outDir, 0755); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	listPath := filepath.Join(outDir, fmt.Sprintf("compose-%d.txt", time.Now().UnixNano()))
+	list, cleanup := strings.Builder{}, func() { _ = os.Remove(listPath) }
+	for _, raw := range in.Artifacts {
+		name := filepath.Base(strings.TrimPrefix(strings.TrimSpace(raw), "/api/artifacts/"))
+		if name == "." || name == "" || strings.Contains(name, "..") || strings.EqualFold(filepath.Ext(name), ".mp3") {
+			cleanup()
+			http.Error(w, "视频片段路径无效", http.StatusBadRequest)
+			return
+		}
+		path := filepath.Join(outDir, name)
+		if info, statErr := os.Stat(path); statErr != nil || info.IsDir() {
+			cleanup()
+			http.Error(w, "找不到视频片段："+name, http.StatusNotFound)
+			return
+		}
+		fmt.Fprintf(&list, "file '%s'\n", strings.ReplaceAll(path, "'", "'\\''"))
+	}
+	if err = os.WriteFile(listPath, []byte(list.String()), 0600); err != nil {
+		cleanup()
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer cleanup()
+	outPath := filepath.Join(outDir, fmt.Sprintf("modeldock-composed-%d.mp4", time.Now().UnixNano()))
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
+	defer cancel()
+	args := []string{"-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", outPath}
+	if output, runErr := exec.CommandContext(ctx, engine.Path, args...).CombinedOutput(); runErr != nil {
+		args = []string{"-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", outPath}
+		if fallback, fallbackErr := exec.CommandContext(ctx, engine.Path, args...).CombinedOutput(); fallbackErr != nil {
+			detail := strings.TrimSpace(string(fallback))
+			if detail == "" {
+				detail = strings.TrimSpace(string(output))
+			}
+			http.Error(w, "视频合成失败："+detail, http.StatusBadGateway)
+			return
+		}
+	}
+	info, err := os.Stat(outPath)
+	if err != nil || info.Size() == 0 {
+		http.Error(w, "视频合成完成但没有找到输出文件", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]any{"artifactURL": "/api/artifacts/" + url.PathEscape(filepath.Base(outPath)), "artifactName": filepath.Base(outPath), "artifactBytes": info.Size()})
 }
 func (s *Server) runtimePlan(w http.ResponseWriter, r *http.Request) {
 	var in struct {
