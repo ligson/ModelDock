@@ -59,20 +59,21 @@ type GenerationStep struct {
 	FinishedAt time.Time `json:"finishedAt,omitempty"`
 }
 type GenerationJob struct {
-	ID             string           `json:"id"`
-	ModelID        string           `json:"modelId"`
-	ConversationID string           `json:"conversationId,omitempty"`
-	Status         string           `json:"status"`
-	Phase          string           `json:"phase"`
-	Message        string           `json:"message,omitempty"`
-	Response       string           `json:"response,omitempty"`
-	ArtifactURL    string           `json:"artifactURL,omitempty"`
-	ArtifactName   string           `json:"artifactName,omitempty"`
-	ArtifactBytes  int64            `json:"artifactBytes,omitempty"`
-	Error          string           `json:"error,omitempty"`
-	StartedAt      time.Time        `json:"startedAt"`
-	FinishedAt     time.Time        `json:"finishedAt,omitempty"`
-	Steps          []GenerationStep `json:"steps"`
+	ID             string             `json:"id"`
+	ModelID        string             `json:"modelId"`
+	ConversationID string             `json:"conversationId,omitempty"`
+	Status         string             `json:"status"`
+	Phase          string             `json:"phase"`
+	Message        string             `json:"message,omitempty"`
+	Response       string             `json:"response,omitempty"`
+	ArtifactURL    string             `json:"artifactURL,omitempty"`
+	ArtifactName   string             `json:"artifactName,omitempty"`
+	ArtifactBytes  int64              `json:"artifactBytes,omitempty"`
+	Error          string             `json:"error,omitempty"`
+	StartedAt      time.Time          `json:"startedAt"`
+	FinishedAt     time.Time          `json:"finishedAt,omitempty"`
+	Steps          []GenerationStep   `json:"steps"`
+	Cancel         context.CancelFunc `json:"-"`
 }
 
 func (s *Server) persistGeneration(job *GenerationJob) {
@@ -1576,12 +1577,14 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 	for i, msg := range in.Messages {
 		chatMessages[i] = runtime.Message{Role: msg.Role, Content: msg.Content}
 	}
-	go s.runGeneration(job, m, reg, plan, runtime.Input{Prompt: in.Prompt, ImagePath: in.ImagePath, Options: in.Options, Messages: chatMessages})
+	jobCtx, cancel := context.WithCancel(context.Background())
+	job.Cancel = cancel
+	go s.runGeneration(jobCtx, job, m, reg, plan, runtime.Input{Prompt: in.Prompt, ImagePath: in.ImagePath, Options: in.Options, Messages: chatMessages})
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w, job)
 }
 
-func (s *Server) runGeneration(job *GenerationJob, m model.Manifest, reg runtime.Registry, plan runtime.Plan, input runtime.Input) {
+func (s *Server) runGeneration(ctx context.Context, job *GenerationJob, m model.Manifest, reg runtime.Registry, plan runtime.Plan, input runtime.Input) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			s.failGeneration(job, fmt.Errorf("运行时崩溃：%v；已保护 ModelDock 主程序", recovered))
@@ -1636,7 +1639,7 @@ func (s *Server) runGeneration(job *GenerationJob, m model.Manifest, reg runtime
 		}
 	} else {
 		update("acting", "运行 "+plan.Label)
-		answer, err = reg.GenerateInput(context.Background(), m, input)
+		answer, err = reg.GenerateInput(ctx, m, input)
 	}
 	if err != nil {
 		s.GenerationMu.Lock()
@@ -1712,6 +1715,32 @@ func (s *Server) failGeneration(job *GenerationJob, err error) {
 
 func (s *Server) generationJob(w http.ResponseWriter, r *http.Request) {
 	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/generate/jobs/"), "/")
+	if strings.HasSuffix(id, "/cancel") {
+		id = strings.TrimSuffix(id, "/cancel")
+		s.GenerationMu.Lock()
+		job := s.Generations[id]
+		if job == nil || job.Status != "running" {
+			s.GenerationMu.Unlock()
+			http.Error(w, "任务当前不可停止", http.StatusConflict)
+			return
+		}
+		if job.Cancel != nil {
+			job.Cancel()
+		}
+		job.Status, job.Phase, job.Error, job.Message = "failed", "failed", "用户停止了任务", "任务已停止"
+		job.FinishedAt = time.Now().UTC()
+		for i := range job.Steps {
+			if job.Steps[i].Status == "running" || job.Steps[i].Status == "pending" {
+				job.Steps[i].Status = "error"
+				job.Steps[i].Detail = "用户停止了任务"
+				job.Steps[i].FinishedAt = job.FinishedAt
+			}
+		}
+		s.GenerationMu.Unlock()
+		s.persistGeneration(job)
+		writeJSON(w, job)
+		return
+	}
 	s.GenerationMu.RLock()
 	job := s.Generations[id]
 	if job != nil {

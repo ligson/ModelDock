@@ -147,7 +147,7 @@ func videoAspectPreset(size, requested string) (string, string) {
 	}
 	preset := strings.ToLower(strings.TrimSpace(requested))
 	if preset != "fast" && preset != "balanced" && preset != "quality" {
-		preset = "quality"
+		preset = "balanced"
 	}
 	return aspect, preset
 }

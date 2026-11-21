@@ -30,8 +30,8 @@
               type="primary"
               :loading="generating"
               :disabled="!brief.trim() || !videoModel"
-              @click="startGeneration"
-              ><VideoCameraOutlined />生成视频素材</a-button
+              @click="generating ? stopGeneration() : startGeneration()"
+              ><VideoCameraOutlined />{{ generating ? '停止队列' : '生成视频素材' }}</a-button
             ></a-space
           ><a-typography-text v-if="!videoModel" type="warning"
             >请先在右侧选择视频生成模型</a-typography-text
@@ -135,7 +135,7 @@ const brief = ref("");
 const format = ref("竖屏 9:16");
 const duration = ref("5 秒");
 const targetDuration = ref(5);
-const videoPreset = ref("quality");
+const videoPreset = ref("balanced");
 const style = ref("写实");
 const voice = ref("自然女声");
 const subtitles = ref(true);
@@ -168,6 +168,7 @@ const artifact = ref<{ type: string; url: string }>();
 type HistoryItem = { id: string; title: string; prompt?: string; format: string; duration: string; videoPreset: string; createdAt: string; artifactURL?: string; status: string };
 const history = ref<HistoryItem[]>([]);
 const selectedHistoryId = ref("");
+const currentJobId = ref("");
 const historyKey = "modeldock-short-video-history";
 let timer: number | undefined;
 function modelOptions(capability: string) {
@@ -212,6 +213,7 @@ async function waitForVideo(promptText: string) {
     size: format.value.includes("9:16") ? "576x1024" : format.value.includes("16:9") ? "1024x576" : "768x768",
   });
   if (submitted.status === "not_ready") throw new Error(submitted.message || "视频模型不可用");
+  currentJobId.value = submitted.id;
   return await new Promise<string>((resolve, reject) => {
     let poll: number | undefined;
     const check = async () => {
@@ -224,6 +226,13 @@ async function waitForVideo(promptText: string) {
     void check();
     poll = window.setInterval(check, 1000);
   });
+}
+async function stopGeneration() {
+  if (currentJobId.value) {
+    try { await api.stopGeneration(currentJobId.value); message.info("已请求停止当前分镜"); }
+    catch (error) { message.error(error instanceof Error ? error.message : "停止任务失败"); }
+  }
+  generating.value = false;
 }
 async function startGeneration() {
   if (shots.value.length > 1) return batchGenerate();
@@ -266,6 +275,7 @@ async function generateVideo() {
     const submitted = await api.generate(videoModel.value, brief.value, "", { modality: "video", videoPreset: videoPreset.value, size: format.value.includes("9:16") ? "576x1024" : format.value.includes("16:9") ? "1024x576" : "768x768" });
     if (submitted.status === "not_ready")
       throw new Error(submitted.message || "视频模型不可用");
+    currentJobId.value = submitted.id;
     const read = async () => {
       const state = await api.generationJob(submitted.id);
       if (state.status === "completed") {
