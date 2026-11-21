@@ -88,7 +88,7 @@
           /><a-list v-else bordered :data-source="shots"
             ><template #renderItem="{ item, index }"
               ><a-list-item
-                ><div class="scene-editor"><div class="scene-editor-head"><strong>镜头 {{ index + 1 }} · {{ item.title }}</strong><a-space size="small"><a-tag>{{ item.status }}</a-tag><a v-if="item.artifactURL" :href="item.artifactURL" target="_blank">查看片段</a></a-space></div><a-textarea v-model:value="item.detail" :rows="3" placeholder="画面提示词、旁白和字幕" @change="saveStoryboard" /></div></a-list-item
+                ><div class="scene-editor"><div class="scene-editor-head"><strong>镜头 {{ index + 1 }} · {{ item.title }}</strong><a-space size="small"><a-tag>{{ item.status }}</a-tag><a-button size="small" :loading="keyframeBusy[index]" :disabled="!imageModel" @click="generateKeyframe(index)">生成关键帧</a-button><a v-if="item.artifactURL" :href="item.artifactURL" target="_blank">查看片段</a></a-space></div><a-textarea v-model:value="item.detail" :rows="3" placeholder="画面提示词、旁白和字幕" @change="saveStoryboard" /><img v-if="item.keyframeURL" class="keyframe-preview" :src="item.keyframeURL" alt="关键帧" /></div></a-list-item
               ></template
             ></a-list
           ></a-card
@@ -146,7 +146,7 @@ import { message, Modal } from "ant-design-vue";
 import { VideoCameraOutlined } from "@ant-design/icons-vue";
 import { api } from "../../services/api";
 import type { ModelManifest } from "../../types/api";
-type Shot = { title: string; detail: string; status: string; artifactURL?: string; startedAt?: number; finishedAt?: number; elapsedMs?: number };
+type Shot = { title: string; detail: string; status: string; artifactURL?: string; keyframeURL?: string; keyframePath?: string; startedAt?: number; finishedAt?: number; elapsedMs?: number };
 const brief = ref("");
 const format = ref("竖屏 9:16");
 const duration = ref("5 秒");
@@ -177,6 +177,7 @@ const models = ref<ModelManifest[]>([]);
 const plannerModel = ref("");
 const videoModel = ref("");
 const imageModel = ref("");
+const keyframeBusy = ref<Record<number, boolean>>({});
 const generating = ref(false);
 const planning = ref(false);
 const jobError = ref("");
@@ -296,8 +297,8 @@ async function waitForJobResponse(id: string): Promise<string> {
     void check(); poll = window.setInterval(check, 1000);
   });
 }
-async function waitForVideo(promptText: string) {
-  const submitted = await api.generate(videoModel.value, promptText, "", {
+async function waitForVideo(promptText: string, imagePath = "") {
+  const submitted = await api.generate(videoModel.value, promptText, imagePath, {
     modality: "video",
     videoPreset: videoPreset.value,
     audioMode: voice.value === "暂不配音" ? "mute" : "zh-system",
@@ -318,6 +319,27 @@ async function waitForVideo(promptText: string) {
     };
     void check();
     poll = window.setInterval(check, 1000);
+  });
+}
+async function generateKeyframe(index: number) {
+  const shot = shots.value[index];
+  if (!shot || !imageModel.value) { message.warning("请先选择图片参考模型"); return; }
+  keyframeBusy.value[index] = true;
+  try {
+    const submitted = await api.generate(imageModel.value, shot.detail, "", { modality: "image", size: "768x768" });
+    if (submitted.status === "not_ready") throw new Error(submitted.message || "图片模型不可用");
+    const state = await waitForJob(submitted.id);
+    if (!state.artifactURL || !state.artifactPath) throw new Error("图片模型没有返回关键帧文件");
+    shot.keyframeURL = state.artifactURL; shot.keyframePath = state.artifactPath; saveStoryboard();
+    message.success(`镜头 ${index + 1} 关键帧已生成`);
+  } catch (error) { message.error(error instanceof Error ? error.message : "关键帧生成失败"); }
+  finally { keyframeBusy.value[index] = false; }
+}
+async function waitForJob(id: string): Promise<Awaited<ReturnType<typeof api.generationJob>>> {
+  return await new Promise((resolve, reject) => {
+    let poll: number | undefined;
+    const check = async () => { try { const state = await api.generationJob(id); if (state.status === "completed") { if (poll) window.clearInterval(poll); resolve(state); } else if (state.status === "failed") { if (poll) window.clearInterval(poll); reject(new Error(state.error || state.message || "本地模型执行失败")); } } catch (error) { if (poll) window.clearInterval(poll); reject(error); } };
+    void check(); poll = window.setInterval(check, 1000);
   });
 }
 async function stopGeneration() {
@@ -351,7 +373,7 @@ async function batchGenerate() {
       const shot = queue[index]; shot.status = `生成中（${index + 1}/${queue.length}）`; shot.startedAt = Date.now(); composeStatus.value = "等待素材完成";
       historyItem.status = `生成中（${index + 1}/${queue.length}）`; localStorage.setItem(historyKey, JSON.stringify(history.value));
       if (activeBatch.value) { activeBatch.value.currentTitle = shot.title; persistBatch("running"); }
-      const url = await waitForVideo(shot.detail); shot.artifactURL = url; shot.status = "已完成"; shot.finishedAt = Date.now(); shot.elapsedMs = shot.finishedAt - (shot.startedAt || shot.finishedAt); artifacts.push(url);
+      const url = await waitForVideo(shot.detail, shot.keyframePath || ""); shot.artifactURL = url; shot.status = "已完成"; shot.finishedAt = Date.now(); shot.elapsedMs = shot.finishedAt - (shot.startedAt || shot.finishedAt); artifacts.push(url);
       if (activeBatch.value) { activeBatch.value.nextIndex = index + 1; persistBatch("running"); }
       historyItem.status = `已完成 ${index + 1}/${queue.length}`; localStorage.setItem(historyKey, JSON.stringify(history.value));
     }
@@ -524,4 +546,5 @@ onUnmounted(() => window.clearInterval(activePollTimer));
 .scene-editor { width: 100%; min-width: 0; }
 .scene-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .scene-editor :deep(.ant-input) { line-height: 1.6; }
+.keyframe-preview { display: block; width: 160px; max-height: 160px; margin-top: 10px; object-fit: cover; border-radius: 8px; border: 1px solid var(--theme-border); }
 </style>

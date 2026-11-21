@@ -67,6 +67,7 @@ type GenerationJob struct {
 	Message        string             `json:"message,omitempty"`
 	Response       string             `json:"response,omitempty"`
 	ArtifactURL    string             `json:"artifactURL,omitempty"`
+	ArtifactPath   string             `json:"artifactPath,omitempty"`
 	ArtifactName   string             `json:"artifactName,omitempty"`
 	ArtifactBytes  int64              `json:"artifactBytes,omitempty"`
 	Error          string             `json:"error,omitempty"`
@@ -1691,6 +1692,7 @@ func (s *Server) runGeneration(ctx context.Context, job *GenerationJob, m model.
 	job.Response = answer
 	if isArtifactPath(answer) {
 		job.ArtifactName = filepath.Base(answer)
+		job.ArtifactPath = answer
 		if info, e := os.Stat(answer); e == nil {
 			job.ArtifactBytes = info.Size()
 		}
