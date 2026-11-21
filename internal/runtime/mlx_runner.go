@@ -52,7 +52,11 @@ func mlxGenerateInput(ctx context.Context, m model.Manifest, input Input) (strin
 		ext = ".mp4"
 		script = filepath.Join(root, "generate-video.sh")
 		outputPath = filepath.Join(outDir, fmt.Sprintf("modeldock-%d%s", time.Now().UnixNano(), ext))
-		args = []string{input.Prompt, outputPath}
+		// The bundled MiniMax worker accepts an aspect ratio and quality preset
+		// as positional arguments. Passing these makes the selected canvas and
+		// quality actually affect video generation instead of only the UI.
+		aspect, preset := videoAspectPreset(input.Options.Size, input.Options.VideoPreset)
+		args = []string{input.Prompt, outputPath, aspect, preset}
 	}
 	if input.ImagePath != "" {
 		if _, err = os.Stat(input.ImagePath); err != nil {
@@ -122,6 +126,30 @@ func mlxGenerateInput(ctx context.Context, m model.Manifest, input Input) (strin
 		detail = "脚本未生成输出文件：" + outputPath
 	}
 	return "", fmt.Errorf("MLX 运行完成但没有生成结果：%s", detail)
+}
+
+func videoAspectPreset(size, requested string) (string, string) {
+	aspect := "16:9"
+	parts := strings.Split(strings.TrimSpace(size), "x")
+	if len(parts) == 2 {
+		var width, height int
+		if _, err := fmt.Sscanf(parts[0], "%d", &width); err == nil {
+			if _, err = fmt.Sscanf(parts[1], "%d", &height); err == nil && width > 0 && height > 0 {
+				if width*10 < height*8 {
+					aspect = "9:16"
+				} else if height*10 < width*8 {
+					aspect = "16:9"
+				} else {
+					aspect = "1:1"
+				}
+			}
+		}
+	}
+	preset := strings.ToLower(strings.TrimSpace(requested))
+	if preset != "fast" && preset != "balanced" && preset != "quality" {
+		preset = "quality"
+	}
+	return aspect, preset
 }
 
 func newestArtifact(dir, ext string, since time.Time) string {

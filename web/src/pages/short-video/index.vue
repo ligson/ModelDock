@@ -1,18 +1,6 @@
 <template>
   <div class="page media-workbench">
-    <a-page-header
-      title="短视频工作台"
-      sub-title="快速完成一条可发布的视频"
-      extra=""
-      ><template #extra
-        ><a-button
-          type="primary"
-          :loading="generating"
-          :disabled="!videoModel"
-          @click="generateVideo"
-          ><VideoCameraOutlined />生成视频素材</a-button
-        ></template
-      ></a-page-header
+    <a-page-header title="短视频工作台" sub-title="快速完成一条可发布的视频" />
     ><a-row :gutter="18"
       ><a-col :xs="24" :lg="16"
         ><a-card title="创作输入"
@@ -27,6 +15,10 @@
             /><a-select
               v-model:value="duration"
               :options="durations"
+            /><a-select
+              v-model:value="videoPreset"
+              :options="videoPresets"
+              style="min-width: 118px"
             /><a-button
               type="primary"
               :loading="generating"
@@ -52,6 +44,10 @@
               >下载生成素材</a
             >
           </div></a-card
+        ><a-card title="历史作品" class="workbench-card history-card"
+          ><a-empty v-if="!history.length" description="生成完成后会保存在这里" /><a-list v-else size="small" :data-source="history"
+            ><template #renderItem="{ item }"><a-list-item :class="{ 'history-selected': item.id === selectedHistoryId }" @click="restoreHistory(item)"><a-list-item-meta :title="item.title" :description="`${item.format} · ${item.duration} · ${item.createdAt}`" /><a-button v-if="item.artifactURL" type="link" size="small" @click.stop="restoreHistory(item)">查看</a-button></a-list-item></template></a-list
+          ></a-card
         ><a-card title="分镜草稿" class="workbench-card"
           ><a-empty
             v-if="!shots.length"
@@ -123,15 +119,19 @@ import type { ModelManifest } from "../../types/api";
 type Shot = { title: string; detail: string; status: string };
 const brief = ref("");
 const format = ref("竖屏 9:16");
-const duration = ref("30 秒");
+const duration = ref("5 秒");
+const videoPreset = ref("quality");
 const style = ref("写实");
 const voice = ref("自然女声");
 const subtitles = ref(true);
 const shots = ref<Shot[]>([]);
 const durations = [
-  { label: "15 秒", value: "15 秒" },
-  { label: "30 秒", value: "30 秒" },
-  { label: "60 秒", value: "60 秒" },
+  { label: "5 秒（当前模型）", value: "5 秒" },
+];
+const videoPresets = [
+  { label: "清晰度：快速", value: "fast" },
+  { label: "清晰度：均衡", value: "balanced" },
+  { label: "清晰度：高", value: "quality" },
 ];
 const styles = [
   { label: "写实", value: "写实" },
@@ -150,6 +150,10 @@ const imageModel = ref("");
 const generating = ref(false);
 const jobError = ref("");
 const artifact = ref<{ type: string; url: string }>();
+type HistoryItem = { id: string; title: string; prompt?: string; format: string; duration: string; videoPreset: string; createdAt: string; artifactURL?: string; status: string };
+const history = ref<HistoryItem[]>([]);
+const selectedHistoryId = ref("");
+const historyKey = "modeldock-short-video-history";
 let timer: number | undefined;
 function modelOptions(capability: string) {
   return models.value
@@ -182,9 +186,15 @@ async function generateVideo() {
   generating.value = true;
   jobError.value = "";
   artifact.value = undefined;
+  const historyItem: HistoryItem = { id: `video-${Date.now()}`, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: duration.value, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "生成中" };
+  history.value.unshift(historyItem);
+  history.value = history.value.slice(0, 50);
+  selectedHistoryId.value = historyItem.id;
+  localStorage.setItem(historyKey, JSON.stringify(history.value));
   try {
     const submitted = await api.generate(videoModel.value, brief.value, "", {
       modality: "video",
+      videoPreset: videoPreset.value,
       size: format.value.includes("9:16")
         ? "576x1024"
         : format.value.includes("16:9")
@@ -197,6 +207,9 @@ async function generateVideo() {
       const state = await api.generationJob(submitted.id);
       if (state.status === "completed") {
         artifact.value = { type: "video", url: state.artifactURL || "" };
+        historyItem.status = "已完成";
+        historyItem.artifactURL = state.artifactURL || "";
+        localStorage.setItem(historyKey, JSON.stringify(history.value));
         generating.value = false;
         window.clearInterval(timer);
         return true;
@@ -213,15 +226,29 @@ async function generateVideo() {
           generating.value = false;
           window.clearInterval(timer);
           jobError.value = error instanceof Error ? error.message : "生成失败";
+          historyItem.status = "失败";
+          localStorage.setItem(historyKey, JSON.stringify(history.value));
         }
       }, 1000);
   } catch (error) {
     generating.value = false;
     jobError.value =
       error instanceof Error ? error.message : "提交生成任务失败";
+    historyItem.status = "失败";
+    localStorage.setItem(historyKey, JSON.stringify(history.value));
   }
 }
+function restoreHistory(item: HistoryItem) {
+  selectedHistoryId.value = item.id;
+  brief.value = item.prompt || item.title;
+  format.value = item.format;
+  duration.value = item.duration;
+  videoPreset.value = item.videoPreset || "quality";
+  artifact.value = item.artifactURL ? { type: "video", url: item.artifactURL } : undefined;
+}
 onMounted(async () => {
+  models.value = await api.models();
+  history.value = JSON.parse(localStorage.getItem(historyKey) || "[]");
   models.value = await api.models();
   const video = modelOptions("视频");
   videoModel.value = video[0]?.value || "";
@@ -230,3 +257,14 @@ onMounted(async () => {
 });
 onUnmounted(() => window.clearInterval(timer));
 </script>
+<style scoped>
+.media-workbench { max-width: 1380px; }
+.workbench-actions { align-items: center; width: 100%; }
+.workbench-actions :deep(.ant-select) { min-width: 118px; }
+.workbench-result { margin-top: 20px; padding: 16px; border: 1px solid var(--theme-border); border-radius: 12px; background: var(--theme-bg); }
+.workbench-result video { display: block; width: 100%; max-height: 620px; object-fit: contain; border-radius: 8px; background: #0b0d10; }
+.workbench-result a { display: inline-block; margin-top: 12px; color: var(--theme-accent); }
+.history-card :deep(.ant-list-item) { cursor: pointer; border-radius: 8px; padding-inline: 10px; }
+.history-card :deep(.ant-list-item:hover), .history-card :deep(.history-selected) { background: color-mix(in srgb, var(--theme-accent) 10%, var(--theme-surface)); }
+.history-card :deep(.ant-list-item-meta-title) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
