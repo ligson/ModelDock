@@ -381,6 +381,11 @@ function restoreHistory(item: HistoryItem) {
   duration.value = item.duration;
   videoPreset.value = item.videoPreset || "balanced";
   artifact.value = item.artifactURL ? { type: "video", url: item.artifactURL } : undefined;
+  parseScript();
+  if (!activeBatch.value && item.status.includes("生成中") && shots.value.length > 1) {
+    activeBatch.value = { historyId: item.id, prompt: brief.value, shots: shots.value, nextIndex: 0, startedAt: Date.now() };
+    localStorage.setItem(batchKey, JSON.stringify(activeBatch.value));
+  }
 }
 onMounted(async () => {
   models.value = await api.models();
@@ -388,7 +393,11 @@ onMounted(async () => {
   history.value = Array.from(new Map(loadedHistory.map(item => [item.id, item])).values());
   localStorage.setItem(historyKey, JSON.stringify(history.value));
   const savedBatch = localStorage.getItem(batchKey);
-  if (savedBatch) { try { activeBatch.value = JSON.parse(savedBatch); shots.value = activeBatch.value?.shots || []; const savedHistory = history.value.find(item => item.id === activeBatch.value?.historyId); brief.value = activeBatch.value?.prompt || savedHistory?.prompt || ""; format.value = savedHistory?.format || format.value; videoPreset.value = savedHistory?.videoPreset || videoPreset.value; await refreshActiveBatchStatus(); } catch { localStorage.removeItem(batchKey); } }
+  if (savedBatch) { try { activeBatch.value = JSON.parse(savedBatch); if (activeBatch.value && !activeBatch.value.startedAt) activeBatch.value.startedAt = Date.now(); shots.value = activeBatch.value?.shots || []; const savedHistory = history.value.find(item => item.id === activeBatch.value?.historyId); brief.value = activeBatch.value?.prompt || savedHistory?.prompt || ""; format.value = savedHistory?.format || format.value; videoPreset.value = savedHistory?.videoPreset || videoPreset.value; await refreshActiveBatchStatus(); } catch { localStorage.removeItem(batchKey); } }
+  if (!activeBatch.value) {
+    const latestRunning = history.value.find(item => item.status.includes("生成中"));
+    if (latestRunning) restoreHistory(latestRunning);
+  }
   const video = modelOptions("视频");
   videoModel.value = video[0]?.value || "";
   const text = modelOptions("文本");
