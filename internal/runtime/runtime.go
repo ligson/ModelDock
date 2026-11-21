@@ -54,6 +54,7 @@ type ImageOptions struct {
 	Modality        string  `json:"modality,omitempty"`
 	Size            string  `json:"size,omitempty"`
 	VideoPreset     string  `json:"videoPreset,omitempty"`
+	AudioMode       string  `json:"audioMode,omitempty"`
 	Steps           int     `json:"steps,omitempty"`
 	Guidance        float64 `json:"guidance,omitempty"`
 	Seed            *int64  `json:"seed,omitempty"`

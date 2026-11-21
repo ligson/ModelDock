@@ -70,6 +70,7 @@ type GenerationJob struct {
 	ArtifactName   string             `json:"artifactName,omitempty"`
 	ArtifactBytes  int64              `json:"artifactBytes,omitempty"`
 	Error          string             `json:"error,omitempty"`
+	Warning        string             `json:"warning,omitempty"`
 	StartedAt      time.Time          `json:"startedAt"`
 	FinishedAt     time.Time          `json:"finishedAt,omitempty"`
 	Steps          []GenerationStep   `json:"steps"`
@@ -1657,6 +1658,20 @@ func (s *Server) runGeneration(ctx context.Context, job *GenerationJob, m model.
 		s.GenerationMu.Unlock()
 		s.persistGeneration(job)
 		return
+	}
+	if input.Options.Modality == "video" && isArtifactPath(answer) {
+		if input.Options.AudioMode == "mute" {
+			input.Prompt = ""
+		}
+		if prepared, audioErr := runtime.PrepareVideoAudio(ctx, answer, input.Prompt); audioErr != nil {
+			// The visual result remains usable. The adapter deliberately mutes
+			// the model track when Chinese TTS is unavailable instead of keeping
+			// an uncontrolled English track.
+			answer = prepared
+			s.GenerationMu.Lock()
+			job.Warning = "中文配音未准备，已使用静音视频：" + audioErr.Error()
+			s.GenerationMu.Unlock()
+		}
 	}
 	update("testing", "检查生成结果并准备返回")
 	if isArtifactPath(answer) {

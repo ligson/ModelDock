@@ -166,9 +166,8 @@ const styles = [
   { label: "插画", value: "插画" },
 ];
 const voices = [
-  { label: "自然女声", value: "自然女声" },
-  { label: "沉稳男声", value: "沉稳男声" },
-  { label: "暂不配音", value: "暂不配音" },
+  { label: "系统中文女声", value: "系统中文女声" },
+  { label: "暂不配音（静音）", value: "暂不配音" },
 ];
 const models = ref<ModelManifest[]>([]);
 const plannerModel = ref("");
@@ -256,6 +255,7 @@ async function waitForVideo(promptText: string) {
   const submitted = await api.generate(videoModel.value, promptText, "", {
     modality: "video",
     videoPreset: videoPreset.value,
+    audioMode: voice.value === "暂不配音" ? "mute" : "zh-system",
     size: format.value.includes("9:16") ? "576x1024" : format.value.includes("16:9") ? "1024x576" : "768x768",
   });
   if (submitted.status === "not_ready") throw new Error(submitted.message || "视频模型不可用");
@@ -340,7 +340,7 @@ async function generateVideo() {
   selectedHistoryId.value = historyItem.id;
   localStorage.setItem(historyKey, JSON.stringify(history.value));
   try {
-    const submitted = await api.generate(videoModel.value, brief.value, "", { modality: "video", videoPreset: videoPreset.value, size: format.value.includes("9:16") ? "576x1024" : format.value.includes("16:9") ? "1024x576" : "768x768" });
+    const submitted = await api.generate(videoModel.value, brief.value, "", { modality: "video", videoPreset: videoPreset.value, audioMode: voice.value === "暂不配音" ? "mute" : "zh-system", size: format.value.includes("9:16") ? "576x1024" : format.value.includes("16:9") ? "1024x576" : "768x768" });
     if (submitted.status === "not_ready")
       throw new Error(submitted.message || "视频模型不可用");
     currentJobId.value = submitted.id;
