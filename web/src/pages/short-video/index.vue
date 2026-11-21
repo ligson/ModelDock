@@ -27,6 +27,11 @@
               addon-after="秒"
               style="width: 128px"
             /><a-button
+              :loading="planning"
+              :disabled="!brief.trim() || !plannerModel"
+              @click="planWithLocalModel"
+              >用本地模型解析分镜</a-button
+            ><a-button
               type="primary"
               :loading="generating"
               :disabled="!brief.trim() || !videoModel"
@@ -175,6 +180,7 @@ const plannerModel = ref("");
 const videoModel = ref("");
 const imageModel = ref("");
 const generating = ref(false);
+const planning = ref(false);
 const jobError = ref("");
 const artifact = ref<{ type: string; url: string }>();
 type HistoryItem = { id: string; title: string; prompt?: string; format: string; duration: string; videoPreset: string; createdAt: string; artifactURL?: string; status: string };
@@ -251,6 +257,38 @@ function parseScript() {
     detectedDuration = Math.max(detectedDuration, end);
   }
   if (parsed.length) { shots.value = parsed; targetDuration.value = detectedDuration; }
+}
+async function planWithLocalModel() {
+  if (!brief.value.trim() || !plannerModel.value) { message.warning(!brief.value.trim() ? "请先填写脚本" : "请先选择本地脚本/分镜模型"); return; }
+  planning.value = true; jobError.value = "";
+  const plannerPrompt = `你是短视频分镜规划器。请把下面的中文短视频脚本转换成严格 JSON，不要输出 Markdown 或解释。JSON 格式必须是：{"title":"","scenes":[{"start":0,"end":5,"visualPrompt":"","narration":"","subtitle":""}]}。要求：按原脚本时间段拆分；每个 scene 时长不超过 5 秒，超过 5 秒必须继续拆分；start/end 为数字；visualPrompt 只写画面描述；narration 只写旁白，没有旁白就为空；subtitle 只写字幕。脚本如下：\n${brief.value}`;
+  try {
+    const submitted = await api.generate(plannerModel.value, plannerPrompt, "", { modality: "text" });
+    if (submitted.status === "not_ready") throw new Error(submitted.message || "本地脚本模型不可用");
+    const response = await waitForJobResponse(submitted.id);
+    const jsonText = response.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    const plan = JSON.parse(jsonText) as { scenes?: Array<{ start: number; end: number; visualPrompt: string; narration?: string; subtitle?: string }>; title?: string };
+    if (!Array.isArray(plan.scenes) || !plan.scenes.length) throw new Error("本地模型没有返回有效分镜");
+    shots.value = plan.scenes.filter(scene => Number.isFinite(scene.start) && Number.isFinite(scene.end) && scene.end > scene.start).map(scene => ({ title: `${scene.start}-${scene.end} 秒`, detail: [scene.visualPrompt, scene.narration ? `旁白：${scene.narration}` : "", scene.subtitle ? `字幕：${scene.subtitle}` : ""].filter(Boolean).join(" "), status: "待生成" }));
+    targetDuration.value = Math.max(...plan.scenes.map(scene => scene.end));
+    message.success(`本地模型已规划 ${shots.value.length} 个分镜`);
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "本地模型解析失败");
+    parseScript();
+  } finally { planning.value = false; }
+}
+async function waitForJobResponse(id: string): Promise<string> {
+  return await new Promise((resolve, reject) => {
+    let poll: number | undefined;
+    const check = async () => {
+      try {
+        const state = await api.generationJob(id);
+        if (state.status === "completed") { if (poll) window.clearInterval(poll); resolve(state.response || ""); }
+        else if (state.status === "failed") { if (poll) window.clearInterval(poll); reject(new Error(state.error || state.message || "本地模型执行失败")); }
+      } catch (error) { if (poll) window.clearInterval(poll); reject(error); }
+    };
+    void check(); poll = window.setInterval(check, 1000);
+  });
 }
 async function waitForVideo(promptText: string) {
   const submitted = await api.generate(videoModel.value, promptText, "", {
