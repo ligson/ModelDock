@@ -43,6 +43,14 @@
             description="当前 MLX 模型一次只生成 5 秒片段；完整科普视频需要按分镜批量生成后再合成。"
             style="margin-top: 16px"
           /><a-alert
+            v-if="activeBatch && !generating"
+            type="warning"
+            show-icon
+            :message="`批量任务已暂停：已完成 ${activeBatch.nextIndex}/${activeBatch.shots.length} 个分镜`"
+            description="可以继续任务，从未完成的分镜开始；已生成的片段会复用。"
+            style="margin-top: 16px"
+          ><template #action><a-button size="small" type="primary" @click="resumeBatch">继续任务</a-button></template></a-alert
+          /><a-alert
             v-if="jobError"
             type="error"
             show-icon
@@ -170,6 +178,8 @@ const history = ref<HistoryItem[]>([]);
 const selectedHistoryId = ref("");
 const currentJobId = ref("");
 const historyKey = "modeldock-short-video-history";
+const batchKey = "modeldock-short-video-batch";
+const activeBatch = ref<{ historyId: string; prompt: string; shots: Shot[]; nextIndex: number }>();
 let timer: number | undefined;
 function modelOptions(capability: string) {
   return models.value
@@ -232,6 +242,11 @@ async function stopGeneration() {
     try { await api.stopGeneration(currentJobId.value); message.info("已请求停止当前分镜"); }
     catch (error) { message.error(error instanceof Error ? error.message : "停止任务失败"); }
   }
+  if (activeBatch.value) {
+    const current = activeBatch.value;
+    activeBatch.value = current;
+    localStorage.setItem(batchKey, JSON.stringify(current));
+  }
   generating.value = false;
 }
 async function startGeneration() {
@@ -241,20 +256,32 @@ async function startGeneration() {
 async function batchGenerate() {
   if (!brief.value.trim() || !videoModel.value) { message.warning(!brief.value.trim() ? "请先填写创作内容" : "请选择视频生成模型"); return; }
   generating.value = true; jobError.value = ""; artifact.value = undefined;
-  const historyItem: HistoryItem = { id: `video-${Date.now()}`, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: `${targetDuration.value} 秒`, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "排队中" };
-  history.value.unshift(historyItem); history.value = history.value.slice(0, 50); selectedHistoryId.value = historyItem.id; localStorage.setItem(historyKey, JSON.stringify(history.value));
-  const artifacts: string[] = [];
+  const existing = activeBatch.value;
+  const historyItem: HistoryItem = existing ? (history.value.find(item => item.id === existing.historyId) || { id: existing.historyId, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: `${targetDuration.value} 秒`, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "继续中" }) : { id: `video-${Date.now()}`, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: `${targetDuration.value} 秒`, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "排队中" };
+  if (!existing) activeBatch.value = { historyId: historyItem.id, prompt: brief.value.trim(), shots: shots.value, nextIndex: 0 };
+  if (!history.value.some(item => item.id === historyItem.id)) history.value.unshift(historyItem);
+  history.value = history.value.slice(0, 50); selectedHistoryId.value = historyItem.id; localStorage.setItem(historyKey, JSON.stringify(history.value));
+  const queue = activeBatch.value?.shots || shots.value;
+  const artifacts: string[] = queue.slice(0, activeBatch.value?.nextIndex || 0).map(shot => shot.artifactURL || "").filter(Boolean);
   try {
-    for (let index = 0; index < shots.value.length; index += 1) {
-      const shot = shots.value[index]; shot.status = `生成中（${index + 1}/${shots.value.length}）`;
+    for (let index = activeBatch.value?.nextIndex || 0; index < queue.length; index += 1) {
+      if (!generating.value) { historyItem.status = "已暂停"; localStorage.setItem(historyKey, JSON.stringify(history.value)); return; }
+      const shot = queue[index]; shot.status = `生成中（${index + 1}/${queue.length}）`;
       const url = await waitForVideo(shot.detail); shot.artifactURL = url; shot.status = "已完成"; artifacts.push(url);
-      historyItem.status = `已完成 ${index + 1}/${shots.value.length}`; localStorage.setItem(historyKey, JSON.stringify(history.value));
+      if (activeBatch.value) { activeBatch.value.nextIndex = index + 1; localStorage.setItem(batchKey, JSON.stringify(activeBatch.value)); }
+      historyItem.status = `已完成 ${index + 1}/${queue.length}`; localStorage.setItem(historyKey, JSON.stringify(history.value));
     }
     const composed = await api.composeMedia(artifacts);
-    artifact.value = { type: "video", url: composed.artifactURL }; historyItem.artifactURL = composed.artifactURL; historyItem.status = "已完成"; localStorage.setItem(historyKey, JSON.stringify(history.value));
+    artifact.value = { type: "video", url: composed.artifactURL }; historyItem.artifactURL = composed.artifactURL; historyItem.status = "已完成"; localStorage.setItem(historyKey, JSON.stringify(history.value)); activeBatch.value = undefined; localStorage.removeItem(batchKey);
   } catch (error) {
-    jobError.value = error instanceof Error ? error.message : "批量生成失败"; historyItem.status = "失败"; localStorage.setItem(historyKey, JSON.stringify(history.value));
+    if (activeBatch.value && !generating.value) { historyItem.status = "已暂停"; localStorage.setItem(historyKey, JSON.stringify(history.value)); localStorage.setItem(batchKey, JSON.stringify(activeBatch.value)); }
+    else { jobError.value = error instanceof Error ? error.message : "批量生成失败"; historyItem.status = "失败"; localStorage.setItem(historyKey, JSON.stringify(history.value)); }
   } finally { generating.value = false; }
+}
+async function resumeBatch() {
+  if (!activeBatch.value) return;
+  shots.value = activeBatch.value.shots;
+  await batchGenerate();
 }
 async function generateVideo() {
   if (!brief.value.trim() || !videoModel.value) {
@@ -322,6 +349,8 @@ function restoreHistory(item: HistoryItem) {
 onMounted(async () => {
   models.value = await api.models();
   history.value = JSON.parse(localStorage.getItem(historyKey) || "[]");
+  const savedBatch = localStorage.getItem(batchKey);
+  if (savedBatch) { try { activeBatch.value = JSON.parse(savedBatch); shots.value = activeBatch.value?.shots || []; const savedHistory = history.value.find(item => item.id === activeBatch.value?.historyId); brief.value = activeBatch.value?.prompt || savedHistory?.prompt || ""; format.value = savedHistory?.format || format.value; videoPreset.value = savedHistory?.videoPreset || videoPreset.value; } catch { localStorage.removeItem(batchKey); } }
   models.value = await api.models();
   const video = modelOptions("视频");
   videoModel.value = video[0]?.value || "";
