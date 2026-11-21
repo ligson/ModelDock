@@ -81,16 +81,14 @@
           ><a-alert v-if="currentJob?.warning" type="warning" show-icon message="旁白处理提示" :description="currentJob.warning" style="margin-bottom: 14px" />
           ></a-card
         ><a-card title="分镜草稿" class="workbench-card"
+          ><template #extra><a-button v-if="shots.length" size="small" @click="saveStoryboard">保存分镜草稿</a-button></template
           ><a-empty
             v-if="!shots.length"
             description="还没有分镜，填写创作内容后点击生成视频素材"
           /><a-list v-else bordered :data-source="shots"
             ><template #renderItem="{ item, index }"
               ><a-list-item
-                ><a-list-item-meta
-                  :title="`镜头 ${index + 1} · ${item.title}`"
-                  :description="item.detail"
-                /><a-tag>{{ item.status }}</a-tag><a v-if="item.artifactURL" :href="item.artifactURL" target="_blank">查看片段</a></a-list-item
+                ><div class="scene-editor"><div class="scene-editor-head"><strong>镜头 {{ index + 1 }} · {{ item.title }}</strong><a-space size="small"><a-tag>{{ item.status }}</a-tag><a v-if="item.artifactURL" :href="item.artifactURL" target="_blank">查看片段</a></a-space></div><a-textarea v-model:value="item.detail" :rows="3" placeholder="画面提示词、旁白和字幕" @change="saveStoryboard" /></div></a-list-item
               ></template
             ></a-list
           ></a-card
@@ -212,6 +210,14 @@ function persistBatch(status: string) {
   const payload = { batch: activeBatch.value, history: historyItem };
   localStorage.setItem(batchKey, JSON.stringify(activeBatch.value));
   void api.saveVideoBatch(activeBatch.value.historyId, status, payload);
+}
+function saveStoryboard() {
+  if (activeBatch.value) {
+    activeBatch.value.shots = shots.value;
+    persistBatch("draft");
+  }
+  localStorage.setItem(`${batchKey}-draft`, JSON.stringify({ prompt: brief.value, shots: shots.value, updatedAt: Date.now() }));
+  message.success("分镜草稿已保存");
 }
 async function refreshActiveBatchStatus() {
   if (!activeBatch.value?.currentJobId) return;
@@ -478,6 +484,8 @@ onMounted(async () => {
   const savedBatch = localStorage.getItem(batchKey);
   if (savedBatch) { try { activeBatch.value = JSON.parse(savedBatch); if (activeBatch.value && !activeBatch.value.startedAt) activeBatch.value.startedAt = Date.now(); shots.value = activeBatch.value?.shots || []; const savedHistory = history.value.find(item => item.id === activeBatch.value?.historyId); brief.value = activeBatch.value?.prompt || savedHistory?.prompt || ""; format.value = savedHistory?.format || format.value; videoPreset.value = savedHistory?.videoPreset || videoPreset.value; await refreshActiveBatchStatus(); } catch { localStorage.removeItem(batchKey); } }
   if (!activeBatch.value) {
+    const draft = localStorage.getItem(`${batchKey}-draft`);
+    if (draft) { try { const parsed = JSON.parse(draft) as { prompt?: string; shots?: Shot[] }; if (parsed.shots?.length) { shots.value = parsed.shots; if (parsed.prompt) brief.value = parsed.prompt; } } catch { localStorage.removeItem(`${batchKey}-draft`); } }
     const latestRunning = history.value.find(item => item.status.includes("生成中"));
     if (latestRunning) restoreHistory(latestRunning);
   }
@@ -513,4 +521,7 @@ onUnmounted(() => window.clearInterval(activePollTimer));
 .queue-card .queue-steps { margin: 14px 0 18px; overflow-x: auto; }
 .queue-card :deep(.ant-list-item) { gap: 10px; padding: 10px 4px; }
 .queue-index { width: 24px; color: var(--theme-muted); text-align: center; }
+.scene-editor { width: 100%; min-width: 0; }
+.scene-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.scene-editor :deep(.ant-input) { line-height: 1.6; }
 </style>
