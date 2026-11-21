@@ -8,6 +8,7 @@
             v-model:value="brief"
             :rows="5"
             placeholder="输入主题、产品卖点或视频脚本…"
+            @input="parseScript"
           /><a-space wrap class="workbench-actions"
             ><a-segmented
               v-model:value="format"
@@ -19,6 +20,12 @@
               v-model:value="videoPreset"
               :options="videoPresets"
               style="min-width: 118px"
+            /><a-input-number
+              v-model:value="targetDuration"
+              :min="5"
+              :max="600"
+              addon-after="秒"
+              style="width: 128px"
             /><a-button
               type="primary"
               :loading="generating"
@@ -29,6 +36,13 @@
           ><a-typography-text v-if="!videoModel" type="warning"
             >请先在右侧选择视频生成模型</a-typography-text
           ><a-alert
+            v-if="shots.length > 1"
+            type="info"
+            show-icon
+            :message="`已识别 ${shots.length} 个分镜，共约 ${targetDuration} 秒`"
+            description="当前 MLX 模型一次只生成 5 秒片段；完整科普视频需要按分镜批量生成后再合成。"
+            style="margin-top: 16px"
+          /><a-alert
             v-if="jobError"
             type="error"
             show-icon
@@ -120,6 +134,7 @@ type Shot = { title: string; detail: string; status: string };
 const brief = ref("");
 const format = ref("竖屏 9:16");
 const duration = ref("5 秒");
+const targetDuration = ref(5);
 const videoPreset = ref("quality");
 const style = ref("写实");
 const voice = ref("自然女声");
@@ -175,6 +190,20 @@ function modelOptions(capability: string) {
           : ""),
       value: item.id,
     }));
+}
+function parseScript() {
+  const text = brief.value;
+  const pattern = /【\s*(\d+)\s*-\s*(\d+)\s*秒\s*】([\s\S]*?)(?=【\s*\d+\s*-\s*\d+\s*秒\s*】|【\s*结尾\s*】|$)/g;
+  const parsed: Shot[] = [];
+  let detectedDuration = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text))) {
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    parsed.push({ title: `${start}-${end} 秒`, detail: match[3].trim().replace(/\s+/g, " ").slice(0, 180), status: "待生成" });
+    detectedDuration = Math.max(detectedDuration, end);
+  }
+  if (parsed.length) { shots.value = parsed; targetDuration.value = detectedDuration; }
 }
 async function generateVideo() {
   if (!brief.value.trim() || !videoModel.value) {
