@@ -47,7 +47,7 @@
             :type="generating || activeBatchRunning ? 'info' : 'warning'"
             show-icon
             :message="activeBatchRunning || generating ? `正在处理：${activeBatch.currentTitle || `第 ${activeBatch.nextIndex + 1} 个分镜`} · 已完成 ${activeBatch.nextIndex}/${activeBatch.shots.length}` : `批量任务已暂停：已完成 ${activeBatch.nextIndex}/${activeBatch.shots.length} 个分镜`"
-            :description="activeBatchRunning || generating ? '切换页面不会丢失任务，返回此页面可查看当前分镜和实时进度。' : '可以继续任务，从未完成的分镜开始；已生成的片段会复用。'"
+            :description="activeBatchRunning || generating ? `${currentPhaseLabel}${currentJobMessage ? `：${currentJobMessage}` : ''}。切换页面不会丢失任务。` : '可以继续任务，从未完成的分镜开始；已生成的片段会复用。'"
             style="margin-top: 16px"
           ><template #action><a-button v-if="!generating && !activeBatchRunning" size="small" type="primary" @click="resumeBatch">继续任务</a-button></template></a-alert
           /><a-alert
@@ -71,7 +71,7 @@
             ><template #renderItem="{ item }"><a-list-item :class="{ 'history-selected': item.id === selectedHistoryId }" @click="restoreHistory(item)"><a-list-item-meta :title="item.title" :description="`${item.status} · ${item.format} · ${item.duration} · ${item.createdAt}`" /><a-button v-if="item.artifactURL" type="link" size="small" @click.stop="restoreHistory(item)">查看</a-button></a-list-item></template></a-list
           ></a-card
         ><a-card v-if="shots.length > 1" title="队列进度" class="workbench-card queue-card"
-          ><a-progress :percent="queuePercent" :status="queueStatus" /><div class="queue-summary"><strong>{{ queueCompleted }}/{{ shots.length }} 个分镜</strong><span>已耗时 {{ formatDuration(queueElapsed) }}</span><span v-if="queueEstimate > 0">预计还需 {{ formatDuration(queueEstimate) }}</span></div><a-list size="small" :data-source="shots"><template #renderItem="{ item, index }"><a-list-item><span class="queue-index">{{ index + 1 }}</span><a-list-item-meta :title="item.title" :description="item.status" /><span v-if="item.elapsedMs">{{ formatDuration(item.elapsedMs) }}</span></a-list-item></template></a-list
+          ><a-progress :percent="queuePercent" :status="queueStatus" /><div class="queue-summary"><strong>{{ queueCompleted }}/{{ shots.length }} 个分镜</strong><span>已耗时 {{ formatDuration(queueElapsed) }}</span><span v-if="queueEstimate > 0">预计还需 {{ formatDuration(queueEstimate) }}</span><span>后续：{{ composeStatus }}</span></div><a-steps v-if="currentJob" size="small" class="queue-steps" :current="currentStepIndex"><a-step v-for="step in currentJob.steps" :key="step.key" :title="step.label" :description="step.status === 'running' ? '进行中' : step.status === 'done' ? '已完成' : step.status === 'error' ? '失败' : '等待执行'" /></a-steps><a-list size="small" :data-source="shots"><template #renderItem="{ item, index }"><a-list-item><span class="queue-index">{{ index + 1 }}</span><a-list-item-meta :title="item.title" :description="item.status" /><span v-if="item.elapsedMs">{{ formatDuration(item.elapsedMs) }}</span></a-list-item></template></a-list
           ></a-card
         ><a-card title="分镜草稿" class="workbench-card"
           ><a-empty
@@ -184,20 +184,26 @@ const historyKey = "modeldock-short-video-history";
 const batchKey = "modeldock-short-video-batch";
 const activeBatch = ref<{ historyId: string; prompt: string; shots: Shot[]; nextIndex: number; startedAt: number; currentTitle?: string; currentJobId?: string }>();
 const activeBatchRunning = ref(false);
+const currentJob = ref<Awaited<ReturnType<typeof api.generationJob>>>();
+const composeStatus = ref("等待素材完成");
 const clockNow = ref(Date.now());
 let clockTimer: number | undefined;
 let activePollTimer: number | undefined;
 const queueCompleted = computed(() => shots.value.filter(shot => shot.status === "已完成").length);
-const queuePercent = computed(() => shots.value.length ? Math.round(queueCompleted.value / shots.value.length * 100) : 0);
+const queuePercent = computed(() => shots.value.length ? Math.round((queueCompleted.value + (composeStatus.value === "已完成" ? 1 : 0)) / (shots.value.length + 1) * 100) : 0);
 const queueStatus = computed(() => jobError.value ? "exception" : queueCompleted.value === shots.value.length && shots.value.length > 1 ? "success" : "active");
 const queueElapsed = computed(() => activeBatch.value ? Math.max(0, clockNow.value - activeBatch.value.startedAt) : shots.value.reduce((sum, shot) => sum + (shot.elapsedMs || 0), 0));
 const averageShotMs = computed(() => { const done = shots.value.filter(shot => shot.elapsedMs); return done.length ? done.reduce((sum, shot) => sum + (shot.elapsedMs || 0), 0) / done.length : 0; });
 const queueEstimate = computed(() => averageShotMs.value * Math.max(0, shots.value.length - queueCompleted.value));
+const currentStepIndex = computed(() => { const index = currentJob.value?.steps.findIndex(step => step.status === "running") ?? -1; return index >= 0 ? index : Math.max(0, (currentJob.value?.steps.length || 1) - 1); });
+const currentPhaseLabel = computed(() => ({ analyzing: "正在分析脚本", planning: "正在规划运行方案", loading: "正在加载模型", acting: "正在生成当前分镜", testing: "正在检查生成结果", completed: "当前分镜已完成", failed: "当前分镜失败" } as Record<string, string>)[currentJob.value?.phase || ""] || (activeBatchRunning.value ? "正在准备当前分镜" : "任务已暂停"));
+const currentJobMessage = computed(() => currentJob.value?.message || "");
 function formatDuration(value: number) { const seconds = Math.max(0, Math.round(value / 1000)); return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`; }
 async function refreshActiveBatchStatus() {
   if (!activeBatch.value?.currentJobId) return;
   try {
     const state = await api.generationJob(activeBatch.value.currentJobId);
+    currentJob.value = state;
     activeBatchRunning.value = state.status === "running";
     if (!activeBatchRunning.value && state.status === "failed" && state.error && state.error.includes("服务重启")) activeBatch.value.currentJobId = undefined;
   } catch { activeBatchRunning.value = false; }
@@ -252,6 +258,7 @@ async function waitForVideo(promptText: string) {
     const check = async () => {
       try {
         const state = await api.generationJob(submitted.id);
+        currentJob.value = state;
         if (state.status === "completed") { if (poll) window.clearInterval(poll); resolve(state.artifactURL || ""); }
         else if (state.status === "failed") { if (poll) window.clearInterval(poll); reject(new Error(state.error || state.message || "生成失败")); }
       } catch (error) { if (poll) window.clearInterval(poll); reject(error); }
@@ -292,13 +299,15 @@ async function batchGenerate() {
   try {
     for (let index = activeBatch.value?.nextIndex || 0; index < queue.length; index += 1) {
       if (!generating.value) { historyItem.status = "已暂停"; localStorage.setItem(historyKey, JSON.stringify(history.value)); return; }
-      const shot = queue[index]; shot.status = `生成中（${index + 1}/${queue.length}）`; shot.startedAt = Date.now();
+      const shot = queue[index]; shot.status = `生成中（${index + 1}/${queue.length}）`; shot.startedAt = Date.now(); composeStatus.value = "等待素材完成";
       if (activeBatch.value) { activeBatch.value.currentTitle = shot.title; localStorage.setItem(batchKey, JSON.stringify(activeBatch.value)); }
       const url = await waitForVideo(shot.detail); shot.artifactURL = url; shot.status = "已完成"; shot.finishedAt = Date.now(); shot.elapsedMs = shot.finishedAt - (shot.startedAt || shot.finishedAt); artifacts.push(url);
       if (activeBatch.value) { activeBatch.value.nextIndex = index + 1; localStorage.setItem(batchKey, JSON.stringify(activeBatch.value)); }
       historyItem.status = `已完成 ${index + 1}/${queue.length}`; localStorage.setItem(historyKey, JSON.stringify(history.value));
     }
+    composeStatus.value = "合成中";
     const composed = await api.composeMedia(artifacts);
+    composeStatus.value = "已完成";
     artifact.value = { type: "video", url: composed.artifactURL }; historyItem.artifactURL = composed.artifactURL; historyItem.status = "已完成"; localStorage.setItem(historyKey, JSON.stringify(history.value)); activeBatch.value = undefined; localStorage.removeItem(batchKey);
   } catch (error) {
     if (activeBatch.value && !generating.value) { historyItem.status = "已暂停"; localStorage.setItem(historyKey, JSON.stringify(history.value)); localStorage.setItem(batchKey, JSON.stringify(activeBatch.value)); }
@@ -403,6 +412,7 @@ onUnmounted(() => window.clearInterval(activePollTimer));
 .history-card :deep(.ant-list-item-meta-title) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-card .queue-summary { display: flex; flex-wrap: wrap; gap: 16px; margin: 12px 0; color: var(--theme-muted); }
 .queue-card .queue-summary strong { color: var(--theme-text); }
+.queue-card .queue-steps { margin: 14px 0 18px; overflow-x: auto; }
 .queue-card :deep(.ant-list-item) { gap: 10px; padding: 10px 4px; }
 .queue-index { width: 24px; color: var(--theme-muted); text-align: center; }
 </style>
