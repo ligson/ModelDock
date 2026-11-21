@@ -58,6 +58,7 @@ func migrate(d *sql.DB) error {
 	CREATE INDEX IF NOT EXISTS idx_download_task_events_task ON download_task_events(task_id,id);
 	CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 	CREATE TABLE IF NOT EXISTS generation_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
+	CREATE TABLE IF NOT EXISTS video_batches (id TEXT PRIMARY KEY, status TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
 	CREATE TABLE IF NOT EXISTS storage_roots (id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, name TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, available INTEGER NOT NULL DEFAULT 0, last_scanned TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`)
 	if err != nil {
 		return err
@@ -69,6 +70,35 @@ func migrate(d *sql.DB) error {
 		_, _ = d.Exec(q)
 	}
 	return nil
+}
+
+type VideoBatchRecord struct{ ID, Status, Payload string }
+
+func (d *DB) SaveVideoBatch(ctx context.Context, id, status, payload string) error {
+	_, err := d.SQL.ExecContext(ctx, `INSERT INTO video_batches(id,status,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,payload=excluded.payload,updated_at=excluded.updated_at`, id, status, payload, time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+func (d *DB) VideoBatches(ctx context.Context) ([]VideoBatchRecord, error) {
+	rows, err := d.SQL.QueryContext(ctx, `SELECT id,status,payload FROM video_batches ORDER BY updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var batches []VideoBatchRecord
+	for rows.Next() {
+		var batch VideoBatchRecord
+		if err := rows.Scan(&batch.ID, &batch.Status, &batch.Payload); err != nil {
+			return nil, err
+		}
+		batches = append(batches, batch)
+	}
+	return batches, rows.Err()
+}
+
+func (d *DB) DeleteVideoBatch(ctx context.Context, id string) error {
+	_, err := d.SQL.ExecContext(ctx, `DELETE FROM video_batches WHERE id=?`, id)
+	return err
 }
 
 type GenerationJobRecord struct {

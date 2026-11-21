@@ -170,6 +170,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/uploads", s.upload)
 	mux.HandleFunc("/api/artifacts/", s.artifact)
 	mux.HandleFunc("/api/media/compose", s.composeMedia)
+	mux.HandleFunc("/api/video/batches", s.videoBatches)
 	mux.HandleFunc("/api/runtime/plan", s.runtimePlan)
 	mux.HandleFunc("/api/runtime", s.runtime)
 	mux.HandleFunc("/api/runtime/engines", s.runtimeEngines)
@@ -1895,6 +1896,57 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"artifactURL": "/api/artifacts/" + url.PathEscape(filepath.Base(outPath)), "artifactName": filepath.Base(outPath), "artifactBytes": info.Size()})
+}
+
+func (s *Server) videoBatches(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		records, err := s.DB.VideoBatches(r.Context())
+		if err != nil {
+			http.Error(w, "读取视频任务失败", http.StatusInternalServerError)
+			return
+		}
+		out := make([]map[string]any, 0, len(records))
+		for _, record := range records {
+			var payload any
+			if json.Unmarshal([]byte(record.Payload), &payload) != nil {
+				continue
+			}
+			out = append(out, map[string]any{"id": record.ID, "status": record.Status, "payload": payload})
+		}
+		writeJSON(w, map[string]any{"batches": out})
+	case http.MethodPost:
+		var in struct {
+			ID      string          `json:"id"`
+			Status  string          `json:"status"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if json.NewDecoder(r.Body).Decode(&in) != nil || strings.TrimSpace(in.ID) == "" || len(in.Payload) == 0 {
+			http.Error(w, "视频任务数据无效", http.StatusBadRequest)
+			return
+		}
+		if in.Status == "" {
+			in.Status = "paused"
+		}
+		if err := s.DB.SaveVideoBatch(r.Context(), in.ID, in.Status, string(in.Payload)); err != nil {
+			http.Error(w, "保存视频任务失败", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"id": in.ID, "status": in.Status})
+	case http.MethodDelete:
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" {
+			http.Error(w, "任务 ID 不能为空", http.StatusBadRequest)
+			return
+		}
+		if err := s.DB.DeleteVideoBatch(r.Context(), id); err != nil {
+			http.Error(w, "删除视频任务失败", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"id": id, "deleted": true})
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
 }
 func (s *Server) runtimePlan(w http.ResponseWriter, r *http.Request) {
 	var in struct {
