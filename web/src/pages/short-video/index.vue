@@ -71,7 +71,8 @@
             ><template #renderItem="{ item }"><a-list-item :class="{ 'history-selected': item.id === selectedHistoryId }" @click="restoreHistory(item)"><a-list-item-meta :title="item.title" :description="`${item.status} · ${item.format} · ${item.duration} · ${item.createdAt}`" /><a-space size="small"><a-button v-if="item.status.includes('生成中') || item.status.includes('暂停')" type="link" size="small" @click.stop="continueHistory(item)">继续</a-button><a-button v-if="item.status.includes('生成中') && activeBatch?.historyId === item.id" type="link" danger size="small" @click.stop="stopHistory(item)">停止</a-button><a-button v-if="item.artifactURL" type="link" size="small" @click.stop="restoreHistory(item)">查看</a-button><a-button type="link" danger size="small" @click.stop="deleteHistory(item)">删除</a-button></a-space></a-list-item></template></a-list
           ></a-card
         ><a-card v-if="shots.length > 1" title="队列进度" class="workbench-card queue-card"
-          ><a-progress :percent="queuePercent" :status="queueStatus" /><div class="queue-summary"><strong>{{ queueCompleted }}/{{ shots.length }} 个分镜</strong><span>已耗时 {{ formatDuration(queueElapsed) }}</span><span v-if="queueEstimate > 0">预计还需 {{ formatDuration(queueEstimate) }}</span><span>后续：{{ composeStatus }}</span></div><a-steps v-if="currentJob" size="small" class="queue-steps" :current="currentStepIndex"><a-step v-for="step in currentJob.steps" :key="step.key" :title="step.label" :description="step.status === 'running' ? '进行中' : step.status === 'done' ? '已完成' : step.status === 'error' ? '失败' : '等待执行'" /></a-steps><a-list size="small" :data-source="shots"><template #renderItem="{ item, index }"><a-list-item><span class="queue-index">{{ index + 1 }}</span><a-list-item-meta :title="item.title" :description="item.status" /><span v-if="item.elapsedMs">{{ formatDuration(item.elapsedMs) }}</span></a-list-item></template></a-list
+          ><a-progress :percent="queuePercent" :status="queueStatus" /><div class="queue-summary"><strong>{{ queueCompleted }}/{{ shots.length }} 个分镜</strong><span>已耗时 {{ formatDuration(queueElapsed) }}</span><span v-if="queueEstimate > 0">预计还需 {{ formatDuration(queueEstimate) }}</span><span>后续：{{ composeStatus }}</span></div><a-steps v-if="currentJob" size="small" class="queue-steps" :current="currentStepIndex"><a-step v-for="step in currentJob.steps" :key="step.key" :title="step.label" :description="step.status === 'running' ? '进行中' : step.status === 'done' ? '已完成' : step.status === 'error' ? '失败' : '等待执行'" /></a-steps>
+          ><a-alert v-if="currentJob?.status === 'failed'" type="error" show-icon :message="`第 ${(activeBatch?.nextIndex || 0) + 1} 个分镜生成失败`" :description="currentJob.error || currentJob.message || '运行时没有返回具体原因'" style="margin-bottom: 14px"><template #action><a-button size="small" @click="retryCurrentScene">重试当前分镜</a-button></template></a-alert><a-list size="small" :data-source="shots"><template #renderItem="{ item, index }"><a-list-item><span class="queue-index">{{ index + 1 }}</span><a-list-item-meta :title="item.title" :description="item.status" /><span v-if="item.elapsedMs">{{ formatDuration(item.elapsedMs) }}</span><a-button v-if="item.status === '失败'" type="link" size="small" @click="retryScene(index)">重试</a-button></a-list-item></template></a-list
           ></a-card
         ><a-card title="分镜草稿" class="workbench-card"
           ><a-empty
@@ -385,13 +386,14 @@ function restoreHistory(item: HistoryItem) {
   duration.value = item.duration;
   videoPreset.value = item.videoPreset || "balanced";
   artifact.value = item.artifactURL ? { type: "video", url: item.artifactURL } : undefined;
-  parseScript();
+  if (!activeBatch.value || activeBatch.value.historyId !== item.id) parseScript();
   if (!activeBatch.value && item.status.includes("生成中") && shots.value.length > 1) {
     activeBatch.value = { historyId: item.id, prompt: brief.value, shots: shots.value, nextIndex: 0, startedAt: Date.now() };
     localStorage.setItem(batchKey, JSON.stringify(activeBatch.value));
   }
 }
 async function continueHistory(item: HistoryItem) {
+  if (activeBatch.value?.historyId !== item.id) activeBatch.value = undefined;
   restoreHistory(item);
   if (!activeBatch.value || activeBatch.value.historyId !== item.id) {
     const completed = shots.value.filter(shot => shot.status === "已完成").length;
@@ -407,6 +409,16 @@ async function stopHistory(item: HistoryItem) {
   item.status = "已暂停";
   localStorage.setItem(historyKey, JSON.stringify(history.value));
 }
+async function retryScene(index: number) {
+  if (!activeBatch.value) return;
+  activeBatch.value.nextIndex = index;
+  for (let i = index; i < activeBatch.value.shots.length; i += 1) { activeBatch.value.shots[i].status = "待生成"; activeBatch.value.shots[i].artifactURL = undefined; activeBatch.value.shots[i].elapsedMs = undefined; }
+  currentJob.value = undefined;
+  persistBatch("paused");
+  const item = history.value.find(entry => entry.id === activeBatch.value?.historyId);
+  if (item) await continueHistory(item);
+}
+async function retryCurrentScene() { await retryScene(activeBatch.value?.nextIndex || 0); }
 function deleteHistory(item: HistoryItem) {
   Modal.confirm({ title: "删除历史作品", content: `确定删除“${item.title}”的历史记录吗？已生成的视频文件不会删除。`, okText: "删除记录", cancelText: "取消", okType: "danger", async onOk() { history.value = history.value.filter(entry => entry.id !== item.id); localStorage.setItem(historyKey, JSON.stringify(history.value)); await api.deleteVideoBatch(item.id).catch(() => undefined); if (activeBatch.value?.historyId === item.id) { activeBatch.value = undefined; localStorage.removeItem(batchKey); generating.value = false; activeBatchRunning.value = false; } if (selectedHistoryId.value === item.id) { selectedHistoryId.value = ""; artifact.value = undefined; } message.success("历史作品记录已删除"); } });
 }
