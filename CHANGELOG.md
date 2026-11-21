@@ -47,6 +47,8 @@
 
 ### Features
 
+- 增加跨平台 TTS 运行时探测：macOS 检测 `say`，Windows 检测系统 PowerShell 语音，Linux 检测 `espeak-ng/espeak`；运行时页面会提示 Piper 中文音色和 CosyVoice 的质量/资源取舍。视频旁白不可用时，任务结果会显示明确警告。
+
 - 修复短视频中文旁白问题：MiniMax H3 原生音频不再直接进入成片；ModelDock 会提取分镜中的“旁白”文本，使用 macOS 系统中文语音生成旁白并通过 ffmpeg 替换音轨。系统中文 TTS 不可用时自动使用静音视频并在 Job 中记录警告，避免英文音频混入。
 
 - 修复失败任务计时仍继续累加的问题：失败、停止、服务中断和合成结束都会记录任务结束时间，耗时冻结在最终值；队列进度在 Generation Job 失败时显示异常状态和具体错误。

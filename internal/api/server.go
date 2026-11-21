@@ -2119,6 +2119,7 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 	llama.Mode, llama.APIPort = mode, port
 	engines := []runtimeEngine{llama}
 	engines = append(engines, discoverFFmpegEngine(s.DB.Setting(ctx, "runtime.ffmpeg.path", "")))
+	engines = append(engines, discoverTTSEngine())
 	comfyMode := s.DB.Setting(ctx, "runtime.comfyui.mode", "external")
 	comfyPath := s.DB.Setting(ctx, "runtime.comfyui.path", "")
 	if comfyMode == "managed" && strings.TrimSpace(comfyPath) == "" {
@@ -2130,7 +2131,7 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 	comfy := discoverComfyEngine(comfyPath, comfyMode, s.DB.Setting(ctx, "runtime.comfyui.api_port", "8188"), s.DB.Setting(ctx, "runtime.comfyui.auto_update", "false"))
 	engines = append(engines, comfy)
 	for _, detected := range s.detectHost(ctx).Runtimes {
-		if detected.Name == "llama.cpp" || detected.Name == "comfyui" {
+		if detected.Name == "llama.cpp" || detected.Name == "comfyui" || detected.Name == "ffmpeg" || detected.Name == "tts" {
 			continue
 		}
 		engines = append(engines, runtimeEngine{
@@ -2140,6 +2141,26 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, map[string]any{"engines": engines})
+}
+
+func discoverTTSEngine() runtimeEngine {
+	e := runtimeEngine{Name: "tts", Mode: "中文配音", Source: "未发现", Detail: "推荐使用 Piper 中文音色；系统语音可作为零安装兜底"}
+	if stdruntime.GOOS == "darwin" {
+		if path, err := exec.LookPath("say"); err == nil {
+			return runtimeEngine{Name: "tts", Installed: true, Path: path, Mode: "中文配音", Source: "macOS 系统语音", Detail: "可直接生成中文旁白；更自然的效果可准备 Piper 或 CosyVoice"}
+		}
+	}
+	if stdruntime.GOOS == "windows" {
+		if path, err := exec.LookPath("powershell.exe"); err == nil {
+			return runtimeEngine{Name: "tts", Installed: true, Path: path, Mode: "中文配音", Source: "Windows 系统语音", Detail: "使用系统已安装的中文语音；可选 Piper 提升一致性"}
+		}
+	}
+	for _, name := range []string{"espeak-ng", "espeak"} {
+		if path, err := exec.LookPath(name); err == nil {
+			return runtimeEngine{Name: "tts", Installed: true, Path: path, Mode: "中文配音", Source: "Linux 系统语音", Detail: "已发现系统语音；推荐另行准备 Piper 中文音色"}
+		}
+	}
+	return e
 }
 
 func discoverFFmpegEngine(configured string) runtimeEngine {
