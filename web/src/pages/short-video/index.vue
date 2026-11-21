@@ -68,7 +68,7 @@
           </div></a-card
         ><a-card title="历史作品" class="workbench-card history-card"
           ><a-empty v-if="!history.length" description="生成完成后会保存在这里" /><a-list v-else size="small" :data-source="history"
-            ><template #renderItem="{ item }"><a-list-item :class="{ 'history-selected': item.id === selectedHistoryId }" @click="restoreHistory(item)"><a-list-item-meta :title="item.title" :description="`${item.status} · ${item.format} · ${item.duration} · ${item.createdAt}`" /><a-button v-if="item.artifactURL" type="link" size="small" @click.stop="restoreHistory(item)">查看</a-button></a-list-item></template></a-list
+            ><template #renderItem="{ item }"><a-list-item :class="{ 'history-selected': item.id === selectedHistoryId }" @click="restoreHistory(item)"><a-list-item-meta :title="item.title" :description="`${item.status} · ${item.format} · ${item.duration} · ${item.createdAt}`" /><a-space size="small"><a-button v-if="item.status.includes('生成中') || item.status.includes('暂停')" type="link" size="small" @click.stop="continueHistory(item)">继续</a-button><a-button v-if="item.status.includes('生成中') && activeBatch?.historyId === item.id" type="link" danger size="small" @click.stop="stopHistory(item)">停止</a-button><a-button v-if="item.artifactURL" type="link" size="small" @click.stop="restoreHistory(item)">查看</a-button><a-button type="link" danger size="small" @click.stop="deleteHistory(item)">删除</a-button></a-space></a-list-item></template></a-list
           ></a-card
         ><a-card v-if="shots.length > 1" title="队列进度" class="workbench-card queue-card"
           ><a-progress :percent="queuePercent" :status="queueStatus" /><div class="queue-summary"><strong>{{ queueCompleted }}/{{ shots.length }} 个分镜</strong><span>已耗时 {{ formatDuration(queueElapsed) }}</span><span v-if="queueEstimate > 0">预计还需 {{ formatDuration(queueEstimate) }}</span><span>后续：{{ composeStatus }}</span></div><a-steps v-if="currentJob" size="small" class="queue-steps" :current="currentStepIndex"><a-step v-for="step in currentJob.steps" :key="step.key" :title="step.label" :description="step.status === 'running' ? '进行中' : step.status === 'done' ? '已完成' : step.status === 'error' ? '失败' : '等待执行'" /></a-steps><a-list size="small" :data-source="shots"><template #renderItem="{ item, index }"><a-list-item><span class="queue-index">{{ index + 1 }}</span><a-list-item-meta :title="item.title" :description="item.status" /><span v-if="item.elapsedMs">{{ formatDuration(item.elapsedMs) }}</span></a-list-item></template></a-list
@@ -137,7 +137,7 @@
 </template>
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { message } from "ant-design-vue";
+import { message, Modal } from "ant-design-vue";
 import { VideoCameraOutlined } from "@ant-design/icons-vue";
 import { api } from "../../services/api";
 import type { ModelManifest } from "../../types/api";
@@ -300,6 +300,7 @@ async function batchGenerate() {
     for (let index = activeBatch.value?.nextIndex || 0; index < queue.length; index += 1) {
       if (!generating.value) { historyItem.status = "已暂停"; localStorage.setItem(historyKey, JSON.stringify(history.value)); return; }
       const shot = queue[index]; shot.status = `生成中（${index + 1}/${queue.length}）`; shot.startedAt = Date.now(); composeStatus.value = "等待素材完成";
+      historyItem.status = `生成中（${index + 1}/${queue.length}）`; localStorage.setItem(historyKey, JSON.stringify(history.value));
       if (activeBatch.value) { activeBatch.value.currentTitle = shot.title; localStorage.setItem(batchKey, JSON.stringify(activeBatch.value)); }
       const url = await waitForVideo(shot.detail); shot.artifactURL = url; shot.status = "已完成"; shot.finishedAt = Date.now(); shot.elapsedMs = shot.finishedAt - (shot.startedAt || shot.finishedAt); artifacts.push(url);
       if (activeBatch.value) { activeBatch.value.nextIndex = index + 1; localStorage.setItem(batchKey, JSON.stringify(activeBatch.value)); }
@@ -387,6 +388,25 @@ function restoreHistory(item: HistoryItem) {
     localStorage.setItem(batchKey, JSON.stringify(activeBatch.value));
   }
 }
+async function continueHistory(item: HistoryItem) {
+  restoreHistory(item);
+  if (!activeBatch.value || activeBatch.value.historyId !== item.id) {
+    const completed = shots.value.filter(shot => shot.status === "已完成").length;
+    activeBatch.value = { historyId: item.id, prompt: brief.value, shots: shots.value, nextIndex: completed, startedAt: Date.now() };
+    localStorage.setItem(batchKey, JSON.stringify(activeBatch.value));
+  }
+  item.status = "排队中";
+  localStorage.setItem(historyKey, JSON.stringify(history.value));
+  await batchGenerate();
+}
+async function stopHistory(item: HistoryItem) {
+  if (activeBatch.value?.historyId === item.id) await stopGeneration();
+  item.status = "已暂停";
+  localStorage.setItem(historyKey, JSON.stringify(history.value));
+}
+function deleteHistory(item: HistoryItem) {
+  Modal.confirm({ title: "删除历史作品", content: `确定删除“${item.title}”的历史记录吗？已生成的视频文件不会删除。`, okText: "删除记录", cancelText: "取消", okType: "danger", onOk() { history.value = history.value.filter(entry => entry.id !== item.id); localStorage.setItem(historyKey, JSON.stringify(history.value)); if (activeBatch.value?.historyId === item.id) { activeBatch.value = undefined; localStorage.removeItem(batchKey); generating.value = false; activeBatchRunning.value = false; } if (selectedHistoryId.value === item.id) { selectedHistoryId.value = ""; artifact.value = undefined; } message.success("历史作品记录已删除"); } });
+}
 onMounted(async () => {
   models.value = await api.models();
   const loadedHistory: HistoryItem[] = JSON.parse(localStorage.getItem(historyKey) || "[]");
@@ -398,6 +418,12 @@ onMounted(async () => {
     const latestRunning = history.value.find(item => item.status.includes("生成中"));
     if (latestRunning) restoreHistory(latestRunning);
   }
+  const activeId = activeBatch.value?.historyId;
+  let historyChanged = false;
+  for (const item of history.value) {
+    if (item.status.includes("生成中") && item.id !== activeId) { item.status = "已暂停"; historyChanged = true; }
+  }
+  if (historyChanged) localStorage.setItem(historyKey, JSON.stringify(history.value));
   const video = modelOptions("视频");
   videoModel.value = video[0]?.value || "";
   const text = modelOptions("文本");
