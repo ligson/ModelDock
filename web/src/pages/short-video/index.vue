@@ -70,6 +70,9 @@
           ><a-empty v-if="!history.length" description="生成完成后会保存在这里" /><a-list v-else size="small" :data-source="history"
             ><template #renderItem="{ item }"><a-list-item :class="{ 'history-selected': item.id === selectedHistoryId }" @click="restoreHistory(item)"><a-list-item-meta :title="item.title" :description="`${item.format} · ${item.duration} · ${item.createdAt}`" /><a-button v-if="item.artifactURL" type="link" size="small" @click.stop="restoreHistory(item)">查看</a-button></a-list-item></template></a-list
           ></a-card
+        ><a-card v-if="shots.length > 1" title="队列进度" class="workbench-card queue-card"
+          ><a-progress :percent="queuePercent" :status="queueStatus" /><div class="queue-summary"><strong>{{ queueCompleted }}/{{ shots.length }} 个分镜</strong><span>已耗时 {{ formatDuration(queueElapsed) }}</span><span v-if="queueEstimate > 0">预计还需 {{ formatDuration(queueEstimate) }}</span></div><a-list size="small" :data-source="shots"><template #renderItem="{ item, index }"><a-list-item><span class="queue-index">{{ index + 1 }}</span><a-list-item-meta :title="item.title" :description="item.status" /><span v-if="item.elapsedMs">{{ formatDuration(item.elapsedMs) }}</span></a-list-item></template></a-list
+          ></a-card
         ><a-card title="分镜草稿" class="workbench-card"
           ><a-empty
             v-if="!shots.length"
@@ -133,12 +136,12 @@
   </div>
 </template>
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { message } from "ant-design-vue";
 import { VideoCameraOutlined } from "@ant-design/icons-vue";
 import { api } from "../../services/api";
 import type { ModelManifest } from "../../types/api";
-type Shot = { title: string; detail: string; status: string; artifactURL?: string };
+type Shot = { title: string; detail: string; status: string; artifactURL?: string; startedAt?: number; finishedAt?: number; elapsedMs?: number };
 const brief = ref("");
 const format = ref("竖屏 9:16");
 const duration = ref("5 秒");
@@ -179,7 +182,16 @@ const selectedHistoryId = ref("");
 const currentJobId = ref("");
 const historyKey = "modeldock-short-video-history";
 const batchKey = "modeldock-short-video-batch";
-const activeBatch = ref<{ historyId: string; prompt: string; shots: Shot[]; nextIndex: number }>();
+const activeBatch = ref<{ historyId: string; prompt: string; shots: Shot[]; nextIndex: number; startedAt: number }>();
+const clockNow = ref(Date.now());
+let clockTimer: number | undefined;
+const queueCompleted = computed(() => shots.value.filter(shot => shot.status === "已完成").length);
+const queuePercent = computed(() => shots.value.length ? Math.round(queueCompleted.value / shots.value.length * 100) : 0);
+const queueStatus = computed(() => jobError.value ? "exception" : queueCompleted.value === shots.value.length && shots.value.length > 1 ? "success" : "active");
+const queueElapsed = computed(() => activeBatch.value ? Math.max(0, clockNow.value - activeBatch.value.startedAt) : shots.value.reduce((sum, shot) => sum + (shot.elapsedMs || 0), 0));
+const averageShotMs = computed(() => { const done = shots.value.filter(shot => shot.elapsedMs); return done.length ? done.reduce((sum, shot) => sum + (shot.elapsedMs || 0), 0) / done.length : 0; });
+const queueEstimate = computed(() => averageShotMs.value * Math.max(0, shots.value.length - queueCompleted.value));
+function formatDuration(value: number) { const seconds = Math.max(0, Math.round(value / 1000)); return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`; }
 let timer: number | undefined;
 function modelOptions(capability: string) {
   return models.value
@@ -258,16 +270,17 @@ async function batchGenerate() {
   generating.value = true; jobError.value = ""; artifact.value = undefined;
   const existing = activeBatch.value;
   const historyItem: HistoryItem = existing ? (history.value.find(item => item.id === existing.historyId) || { id: existing.historyId, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: `${targetDuration.value} 秒`, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "继续中" }) : { id: `video-${Date.now()}`, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: `${targetDuration.value} 秒`, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "排队中" };
-  if (!existing) activeBatch.value = { historyId: historyItem.id, prompt: brief.value.trim(), shots: shots.value, nextIndex: 0 };
-  if (!history.value.some(item => item.id === historyItem.id)) history.value.unshift(historyItem);
+  if (!existing) activeBatch.value = { historyId: historyItem.id, prompt: brief.value.trim(), shots: shots.value, nextIndex: 0, startedAt: Date.now() };
+  history.value = history.value.filter(item => item.id !== historyItem.id);
+  history.value.unshift(historyItem);
   history.value = history.value.slice(0, 50); selectedHistoryId.value = historyItem.id; localStorage.setItem(historyKey, JSON.stringify(history.value));
   const queue = activeBatch.value?.shots || shots.value;
   const artifacts: string[] = queue.slice(0, activeBatch.value?.nextIndex || 0).map(shot => shot.artifactURL || "").filter(Boolean);
   try {
     for (let index = activeBatch.value?.nextIndex || 0; index < queue.length; index += 1) {
       if (!generating.value) { historyItem.status = "已暂停"; localStorage.setItem(historyKey, JSON.stringify(history.value)); return; }
-      const shot = queue[index]; shot.status = `生成中（${index + 1}/${queue.length}）`;
-      const url = await waitForVideo(shot.detail); shot.artifactURL = url; shot.status = "已完成"; artifacts.push(url);
+      const shot = queue[index]; shot.status = `生成中（${index + 1}/${queue.length}）`; shot.startedAt = Date.now();
+      const url = await waitForVideo(shot.detail); shot.artifactURL = url; shot.status = "已完成"; shot.finishedAt = Date.now(); shot.elapsedMs = shot.finishedAt - (shot.startedAt || shot.finishedAt); artifacts.push(url);
       if (activeBatch.value) { activeBatch.value.nextIndex = index + 1; localStorage.setItem(batchKey, JSON.stringify(activeBatch.value)); }
       historyItem.status = `已完成 ${index + 1}/${queue.length}`; localStorage.setItem(historyKey, JSON.stringify(history.value));
     }
@@ -343,21 +356,24 @@ function restoreHistory(item: HistoryItem) {
   brief.value = item.prompt || item.title;
   format.value = item.format;
   duration.value = item.duration;
-  videoPreset.value = item.videoPreset || "quality";
+  videoPreset.value = item.videoPreset || "balanced";
   artifact.value = item.artifactURL ? { type: "video", url: item.artifactURL } : undefined;
 }
 onMounted(async () => {
   models.value = await api.models();
-  history.value = JSON.parse(localStorage.getItem(historyKey) || "[]");
+  const loadedHistory: HistoryItem[] = JSON.parse(localStorage.getItem(historyKey) || "[]");
+  history.value = Array.from(new Map(loadedHistory.map(item => [item.id, item])).values());
+  localStorage.setItem(historyKey, JSON.stringify(history.value));
   const savedBatch = localStorage.getItem(batchKey);
   if (savedBatch) { try { activeBatch.value = JSON.parse(savedBatch); shots.value = activeBatch.value?.shots || []; const savedHistory = history.value.find(item => item.id === activeBatch.value?.historyId); brief.value = activeBatch.value?.prompt || savedHistory?.prompt || ""; format.value = savedHistory?.format || format.value; videoPreset.value = savedHistory?.videoPreset || videoPreset.value; } catch { localStorage.removeItem(batchKey); } }
-  models.value = await api.models();
   const video = modelOptions("视频");
   videoModel.value = video[0]?.value || "";
   const text = modelOptions("文本");
   plannerModel.value = text[0]?.value || "";
 });
 onUnmounted(() => window.clearInterval(timer));
+clockTimer = window.setInterval(() => { clockNow.value = Date.now(); }, 1000);
+onUnmounted(() => window.clearInterval(clockTimer));
 </script>
 <style scoped>
 .media-workbench { max-width: 1380px; }
@@ -369,4 +385,8 @@ onUnmounted(() => window.clearInterval(timer));
 .history-card :deep(.ant-list-item) { cursor: pointer; border-radius: 8px; padding-inline: 10px; }
 .history-card :deep(.ant-list-item:hover), .history-card :deep(.history-selected) { background: color-mix(in srgb, var(--theme-accent) 10%, var(--theme-surface)); }
 .history-card :deep(.ant-list-item-meta-title) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-card .queue-summary { display: flex; flex-wrap: wrap; gap: 16px; margin: 12px 0; color: var(--theme-muted); }
+.queue-card .queue-summary strong { color: var(--theme-text); }
+.queue-card :deep(.ant-list-item) { gap: 10px; padding: 10px 4px; }
+.queue-index { width: 24px; color: var(--theme-muted); text-align: center; }
 </style>
