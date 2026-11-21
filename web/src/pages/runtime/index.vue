@@ -46,6 +46,7 @@
       <a-typography-text type="secondary">保存后模型市场会根据 ComfyUI 是否可用判断图像模型；具体模型仍可能需要 ComfyUI-GGUF 节点、文本编码器、VAE 和对应工作流。</a-typography-text>
     </a-card>
     <a-modal v-model:open="logOpen" title="ComfyUI 运行日志" width="860px" :footer="null"><a-typography-text type="secondary">{{ logPath }}</a-typography-text><pre class="runtime-log">{{ logContent || '暂无日志内容' }}</pre></a-modal>
+    <a-card title="媒体封装（ffmpeg）" :loading="loading" style="margin-top: 16px"><template #extra><a-tag :color="ffmpegEngine?.installed ? 'green' : 'orange'">{{ ffmpegEngine?.installed ? '已找到' : '未找到' }}</a-tag></template><a-alert v-if="!ffmpegEngine?.installed" type="warning" show-icon message="视频导出需要 ffmpeg" description="可以由 ModelDock 调用系统包管理器安装，也可以填写已有的 ffmpeg 可执行文件路径。" /><a-descriptions v-if="ffmpegEngine" bordered :column="1" size="small" style="margin-top:16px"><a-descriptions-item label="路径"><span class="runtime-path">{{ ffmpegEngine.path || '未配置' }}</span></a-descriptions-item><a-descriptions-item label="版本">{{ ffmpegEngine.version || '未读取' }}</a-descriptions-item><a-descriptions-item label="发现来源">{{ ffmpegEngine.source }}</a-descriptions-item></a-descriptions><a-form layout="vertical" style="margin-top:16px"><a-form-item label="ffmpeg 可执行文件路径"><a-input v-model:value="ffmpegPath" placeholder="例如 /opt/homebrew/bin/ffmpeg 或 C:\\ffmpeg\\bin\\ffmpeg.exe" /></a-form-item><a-space wrap><a-button type="primary" :loading="saving" @click="save">保存并检查</a-button><a-button :loading="installingFFmpeg" @click="installFFmpeg">下载并安装</a-button><a-button @click="scan">重新扫描</a-button></a-space></a-form><a-typography-text type="secondary">默认检测 PATH 和常见系统目录；下载按钮只使用本机已有的软件包管理器，安装权限由系统控制。</a-typography-text></a-card>
     <a-card title="其它运行时" :loading="loading" style="margin-top: 16px">
       <a-list bordered size="small" :data-source="otherEngines">
         <template #renderItem="{ item }"><a-list-item><a-list-item-meta :title="item.name" :description="item.path || item.source" /><template #actions><a-tag :color="item.installed ? 'green' : 'default'">{{ item.installed ? '可用' : '未发现' }}</a-tag><span>{{ item.version || '系统探测' }}</span></template></a-list-item></template>
@@ -64,9 +65,11 @@ import OllamaSettings from '../ollama/index.vue'
 
 const engine = ref<RuntimeEngine>()
 const engines = ref<RuntimeEngine[]>([])
-const otherEngines = computed(() => engines.value.filter(item => item.name !== 'llama.cpp' && item.name !== 'comfyui'))
+const otherEngines = computed(() => engines.value.filter(item => !['llama.cpp', 'comfyui', 'ffmpeg'].includes(item.name)))
 const comfyEngine = computed(() => engines.value.find(item => item.name === 'comfyui'))
+const ffmpegEngine = computed(() => engines.value.find(item => item.name === 'ffmpeg'))
 const path = ref('')
+const ffmpegPath = ref('')
 const mode = ref('cuda')
 const apiPort = ref(8686)
 const loading = ref(false)
@@ -77,6 +80,7 @@ const comfyMode = ref('external')
 const comfyPort = ref(8188)
 const comfyAutoUpdate = ref(false)
 const installing = ref(false)
+const installingFFmpeg = ref(false)
 const starting = ref(false)
 const comfyInstallError = ref('')
 const logOpen = ref(false)
@@ -85,13 +89,23 @@ const logContent = ref('')
 
 async function load() {
   loading.value = true
-  try { const [result, runtimeDirectory] = await Promise.all([api.runtimeEngines(), api.runtime()]); engines.value = result.engines; engine.value = result.engines.find(item => item.name === 'llama.cpp'); if (engine.value) { path.value = engine.value.path || ''; mode.value = engine.value.mode || 'cuda'; apiPort.value = engine.value.apiPort || 8686 }; if (comfyEngine.value) { comfyPath.value = comfyEngine.value.path || ''; comfyMode.value = comfyEngine.value.mode || 'external'; comfyPort.value = comfyEngine.value.apiPort || 8188; comfyAutoUpdate.value = comfyEngine.value.autoUpdate || false; if (comfyMode.value === 'managed' && !comfyPath.value) comfyPath.value = `${runtimeDirectory.root}/comfyui` } }
+  try { const [result, runtimeDirectory] = await Promise.all([api.runtimeEngines(), api.runtime()]); engines.value = result.engines; engine.value = result.engines.find(item => item.name === 'llama.cpp'); ffmpegPath.value = result.engines.find(item => item.name === 'ffmpeg')?.path || ''; if (engine.value) { path.value = engine.value.path || ''; mode.value = engine.value.mode || 'cuda'; apiPort.value = engine.value.apiPort || 8686 }; if (comfyEngine.value) { comfyPath.value = comfyEngine.value.path || ''; comfyMode.value = comfyEngine.value.mode || 'external'; comfyPort.value = comfyEngine.value.apiPort || 8188; comfyAutoUpdate.value = comfyEngine.value.autoUpdate || false; if (comfyMode.value === 'managed' && !comfyPath.value) comfyPath.value = `${runtimeDirectory.root}/comfyui` } }
   catch (error) { message.error(error instanceof Error ? error.message : '读取运行时配置失败') }
   finally { loading.value = false }
 }
 async function scan() { scanning.value = true; try { await load(); message.success('已重新扫描 PATH 和运行时目录') } finally { scanning.value = false } }
-async function save() { saving.value = true; try { const result = await api.saveRuntimeEngine({ path: path.value, mode: mode.value, apiPort: apiPort.value, comfyPath: comfyPath.value, comfyMode: comfyMode.value, comfyPort: comfyPort.value, comfyAutoUpdate: comfyAutoUpdate.value }); engines.value = result.engines; engine.value = result.engines.find(item => item.name === 'llama.cpp'); message.success('运行时配置已保存') } catch (error) { message.error(error instanceof Error ? error.message : '保存运行时配置失败') } finally { saving.value = false } }
+async function save() { saving.value = true; try { const result = await api.saveRuntimeEngine({ path: path.value, ffmpegPath: ffmpegPath.value, mode: mode.value, apiPort: apiPort.value, comfyPath: comfyPath.value, comfyMode: comfyMode.value, comfyPort: comfyPort.value, comfyAutoUpdate: comfyAutoUpdate.value }); engines.value = result.engines; engine.value = result.engines.find(item => item.name === 'llama.cpp'); message.success('运行时配置已保存') } catch (error) { message.error(error instanceof Error ? error.message : '保存运行时配置失败') } finally { saving.value = false } }
 async function saveComfy() { await save() }
+async function installFFmpeg() {
+  installingFFmpeg.value = true
+  try {
+    const result = await api.installFFmpeg()
+    engines.value = engines.value.map(item => item.name === 'ffmpeg' ? result : item)
+    ffmpegPath.value = result.path || ''
+    message.success('ffmpeg 已安装并找到')
+  } catch (error) { message.error(error instanceof Error ? error.message : 'ffmpeg 安装失败') }
+  finally { installingFFmpeg.value = false }
+}
 function onComfyModeChange(value: string | number) { if (String(value) === 'managed' && !comfyPath.value) comfyPath.value = 'ModelDock/runtimes/comfyui' }
 async function installComfy() {
   if (!comfyPath.value) { message.warning('请先填写 ModelDock 管理目录'); return }

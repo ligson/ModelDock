@@ -171,6 +171,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/runtime/plan", s.runtimePlan)
 	mux.HandleFunc("/api/runtime", s.runtime)
 	mux.HandleFunc("/api/runtime/engines", s.runtimeEngines)
+	mux.HandleFunc("/api/runtime/ffmpeg", s.installFFmpeg)
 	mux.HandleFunc("/api/runtime/comfyui", s.comfyUI)
 	mux.HandleFunc("/api/runtime/comfyui/prepare", s.prepareComfyUI)
 	mux.HandleFunc("/api/runtime/comfyui/component-download", s.downloadComfyComponent)
@@ -1873,6 +1874,7 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		var in struct {
 			Path            string `json:"path"`
+			FFmpegPath      string `json:"ffmpegPath"`
 			Mode            string `json:"mode"`
 			APIPort         int    `json:"apiPort"`
 			ComfyPath       string `json:"comfyPath"`
@@ -1883,6 +1885,20 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 		if json.NewDecoder(r.Body).Decode(&in) != nil {
 			http.Error(w, "运行时配置格式无效", http.StatusBadRequest)
 			return
+		}
+		if strings.TrimSpace(in.FFmpegPath) == "" {
+			_ = s.DB.SetSetting(ctx, "runtime.ffmpeg.path", "")
+		} else {
+			p, err := filepath.Abs(strings.TrimSpace(in.FFmpegPath))
+			if err != nil {
+				http.Error(w, "ffmpeg 路径无效", 400)
+				return
+			}
+			if info, statErr := os.Stat(p); statErr != nil || info.IsDir() {
+				http.Error(w, "找不到 ffmpeg 可执行文件", 400)
+				return
+			}
+			_ = s.DB.SetSetting(ctx, "runtime.ffmpeg.path", p)
 		}
 		if strings.TrimSpace(in.Path) != "" {
 			p, err := filepath.Abs(strings.TrimSpace(in.Path))
@@ -1929,6 +1945,7 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 	llama := discoverLlamaEngine(path, s.DB.Setting(ctx, "runtime.root", runtime.ConfiguredRoot()))
 	llama.Mode, llama.APIPort = mode, port
 	engines := []runtimeEngine{llama}
+	engines = append(engines, discoverFFmpegEngine(s.DB.Setting(ctx, "runtime.ffmpeg.path", "")))
 	comfyMode := s.DB.Setting(ctx, "runtime.comfyui.mode", "external")
 	comfyPath := s.DB.Setting(ctx, "runtime.comfyui.path", "")
 	if comfyMode == "managed" && strings.TrimSpace(comfyPath) == "" {
@@ -1950,6 +1967,111 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, map[string]any{"engines": engines})
+}
+
+func discoverFFmpegEngine(configured string) runtimeEngine {
+	e := runtimeEngine{Name: "ffmpeg", Mode: "媒体封装", Source: "未发现"}
+	candidates := []string{}
+	if strings.TrimSpace(configured) != "" {
+		candidates = append(candidates, configured)
+	}
+	for _, name := range []string{"ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"} {
+		if filepath.IsAbs(name) {
+			candidates = append(candidates, name)
+		} else if p, err := exec.LookPath(name); err == nil {
+			candidates = append(candidates, p)
+		}
+	}
+	seen := map[string]bool{}
+	for _, candidate := range candidates {
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		version := ""
+		if out, e := exec.Command(candidate, "-version").Output(); e == nil {
+			lines := strings.SplitN(string(out), "\n", 2)
+			version = strings.TrimSpace(lines[0])
+		}
+		return runtimeEngine{Name: "ffmpeg", Installed: true, Path: candidate, Version: version, Mode: "媒体封装", Source: map[bool]string{true: "已配置", false: "PATH/系统路径"}[strings.TrimSpace(configured) != ""]}
+	}
+	return e
+}
+
+// installFFmpeg uses an already installed system package manager. It never
+// downloads an unverified binary into the application directory.
+func (s *Server) installFFmpeg(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	var command string
+	var args []string
+	switch stdruntime.GOOS {
+	case "darwin":
+		if _, err := exec.LookPath("brew"); err != nil {
+			http.Error(w, "未发现 Homebrew，请安装 ffmpeg 后在页面填写可执行文件路径", http.StatusBadRequest)
+			return
+		}
+		command, args = "brew", []string{"install", "ffmpeg"}
+	case "windows":
+		if _, err := exec.LookPath("winget"); err == nil {
+			command, args = "winget", []string{"install", "--id", "Gyan.FFmpeg.Shared", "--exact", "--accept-source-agreements", "--accept-package-agreements"}
+		} else if _, err := exec.LookPath("choco"); err == nil {
+			command, args = "choco", []string{"install", "ffmpeg", "-y", "--no-progress"}
+		} else {
+			http.Error(w, "未发现 winget 或 Chocolatey，请安装 ffmpeg 后在页面填写可执行文件路径", http.StatusBadRequest)
+			return
+		}
+	default:
+		if _, err := exec.LookPath("apt-get"); err == nil {
+			command, args = "apt-get", []string{"update"}
+			if os.Geteuid() != 0 {
+				if _, sudoErr := exec.LookPath("sudo"); sudoErr != nil {
+					http.Error(w, "安装 ffmpeg 需要管理员权限；请安装后在页面填写可执行文件路径", http.StatusBadRequest)
+					return
+				}
+				command, args = "sudo", []string{"-n", "apt-get", "update"}
+			}
+			if out, err := exec.CommandContext(ctx, command, args...).CombinedOutput(); err != nil {
+				http.Error(w, fmt.Sprintf("更新软件源失败：%s", strings.TrimSpace(string(out))), http.StatusBadGateway)
+				return
+			}
+			if os.Geteuid() == 0 {
+				command, args = "apt-get", []string{"install", "-y", "ffmpeg"}
+			} else {
+				command, args = "sudo", []string{"-n", "apt-get", "install", "-y", "ffmpeg"}
+			}
+		} else if _, err := exec.LookPath("dnf"); err == nil {
+			command, args = "dnf", []string{"install", "-y", "ffmpeg"}
+		} else if _, err := exec.LookPath("pacman"); err == nil {
+			command, args = "pacman", []string{"-Sy", "--noconfirm", "ffmpeg"}
+		} else {
+			http.Error(w, "未发现可用的软件包管理器，请安装 ffmpeg 后在页面填写可执行文件路径", http.StatusBadRequest)
+			return
+		}
+	}
+	out, err := exec.CommandContext(ctx, command, args...).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		http.Error(w, "ffmpeg 安装失败："+msg, http.StatusBadGateway)
+		return
+	}
+	engine := discoverFFmpegEngine(s.DB.Setting(ctx, "runtime.ffmpeg.path", ""))
+	if !engine.Installed {
+		http.Error(w, "安装命令已完成，但暂未找到 ffmpeg，请重新扫描或填写实际路径", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, engine)
 }
 
 func discoverComfyEngine(configured, mode, portText, autoUpdate string) runtimeEngine {
