@@ -25,7 +25,7 @@ func PrepareVideoAudio(ctx context.Context, videoPath, prompt string) (string, e
 	tempVideo := videoPath + ".audio.tmp.mp4"
 	defer os.Remove(tempVideo)
 	if narration == "" {
-		if err := run(ctx, ffmpeg, "-y", "-i", videoPath, "-map", "0:v:0", "-c:v", "copy", "-an", tempVideo); err != nil {
+		if err := run(ctx, ffmpeg, "-y", "-i", videoPath, "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-shortest", tempVideo); err != nil {
 			return videoPath, fmt.Errorf("移除模型原生音频失败：%w", err)
 		}
 	} else {
@@ -34,7 +34,7 @@ func PrepareVideoAudio(ctx context.Context, videoPath, prompt string) (string, e
 		if err := synthesizeChinese(ctx, narration, audioPath); err != nil {
 			// Never reintroduce the model's possibly English track when TTS is
 			// unavailable. Fall back to a silent video and report the reason.
-			if muteErr := run(ctx, ffmpeg, "-y", "-i", videoPath, "-map", "0:v:0", "-c:v", "copy", "-an", tempVideo); muteErr != nil {
+			if muteErr := run(ctx, ffmpeg, "-y", "-i", videoPath, "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-shortest", tempVideo); muteErr != nil {
 				return videoPath, fmt.Errorf("中文配音失败且无法静音：%w", muteErr)
 			}
 			if err := os.Rename(tempVideo, videoPath); err != nil {

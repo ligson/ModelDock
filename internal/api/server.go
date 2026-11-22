@@ -1895,17 +1895,17 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 	outPath := filepath.Join(outDir, fmt.Sprintf("modeldock-composed-%d.mp4", time.Now().UnixNano()))
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
 	defer cancel()
-	args := []string{"-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", outPath}
+	// Always re-encode the concat output. Stream-copying clips with different
+	// audio lengths leaves discontinuous timestamps that browsers may stop after
+	// the first segment. apad keeps the audio track aligned with the full video.
+	args := []string{"-y", "-fflags", "+genpts", "-f", "concat", "-safe", "0", "-i", listPath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-r", "24", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-af", "apad", "-shortest", "-movflags", "+faststart", outPath}
 	if output, runErr := exec.CommandContext(ctx, engine.Path, args...).CombinedOutput(); runErr != nil {
-		args = []string{"-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", outPath}
-		if fallback, fallbackErr := exec.CommandContext(ctx, engine.Path, args...).CombinedOutput(); fallbackErr != nil {
-			detail := strings.TrimSpace(string(fallback))
-			if detail == "" {
-				detail = strings.TrimSpace(string(output))
-			}
-			http.Error(w, "视频合成失败："+detail, http.StatusBadGateway)
-			return
+		detail := strings.TrimSpace(string(output))
+		if detail == "" {
+			detail = runErr.Error()
 		}
+		http.Error(w, "视频合成失败："+detail, http.StatusBadGateway)
+		return
 	}
 	info, err := os.Stat(outPath)
 	if err != nil || info.Size() == 0 {
