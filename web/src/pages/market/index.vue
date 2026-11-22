@@ -142,6 +142,23 @@ async function downloadModel(item: SearchItem) { try { if (!canDownload(item)) {
 onMounted(async () => { try { const [detected, popular] = await Promise.all([api.host(), api.catalog()]); host.value = detected; catalog.value = popular; hardwareNotice.value = `已根据本机 ${detected.memoryGB || '未知'} GB 内存、${Math.max(0, ...(detected.gpus || []).map(item => item.memoryGB || 0)) || '未知'} GB 显存进行推荐` } catch { hardwareNotice.value = '暂时无法读取本机硬件，推荐结果仅供参考' } })
 </script>
 <style scoped>
-.filters { margin-bottom: 18px; }.recommended-list { margin-top: 18px; border: 1px solid var(--theme-border); border-radius: 8px; overflow: hidden; }.model-row { display: flex; justify-content: space-between; gap: 20px; padding: 18px 20px; border-bottom: 1px solid var(--theme-border); }.model-row:last-child { border-bottom: 0; }.model-main { min-width: 0; }.model-title { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }.model-title strong { min-width: 0; overflow-wrap: anywhere; }.detail-link { flex: none; color: var(--theme-accent); font-size: 12px; }.model-description, .model-meta { margin-top: 7px; color: var(--theme-muted); font-size: 12px; }.model-assessment { display: flex; align-items: center; gap: 12px; flex: none; }.market-card-title { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }.market-card-name { min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 20px; }.market-detail-link { flex: none; color: var(--theme-accent); font-size: 12px; white-space: nowrap; }.compatibility-reason { display: block; margin-top: 8px; min-height: 36px; font-size: 12px; line-height: 18px; }@media (max-width: 640px) { .model-row { flex-direction: column; }.model-assessment { justify-content: space-between; } }
+.market-page { max-width: 1280px; margin: 0 auto; min-width: 0; }
+.market-page > .ant-card { overflow: hidden; }
+.filters { margin-bottom: 18px; flex-wrap: wrap; }
+.recommended-list { margin-top: 18px; border: 1px solid var(--theme-border); border-radius: 8px; overflow: hidden; }
+.model-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 18px 20px; border-bottom: 1px solid var(--theme-border); min-width: 0; }
+.model-row:last-child { border-bottom: 0; }
+.model-main { flex: 1 1 0; min-width: 0; overflow: hidden; }
+.model-title { display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.model-title strong { min-width: 0; max-width: 100%; overflow-wrap: anywhere; line-height: 1.5; }
+.detail-link { flex: none; color: var(--theme-accent); font-size: 12px; }
+.model-description, .model-meta { margin-top: 7px; color: var(--theme-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.model-assessment { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: 0 0 auto; max-width: 34%; flex-wrap: wrap; }
+.market-card-title { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.market-card-name { min-width: 0; flex: 1; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+.market-detail-link { flex: none; color: var(--theme-accent); font-size: 12px; white-space: nowrap; }
+.compatibility-reason { display: block; margin-top: 8px; min-height: 36px; font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.market-page :deep(.ant-card-body) { min-width: 0; }
+@media (max-width: 760px) { .model-row { flex-direction: column; }.model-assessment { justify-content: flex-start; max-width: 100%; } }
 .component-notice { margin-bottom: 16px; }.component-notice :deep(.ant-list-item) { padding-inline: 0; gap: 16px; }.component-notice :deep(.ant-list-item-meta-title) { overflow-wrap: anywhere; }.component-list { margin: 10px 0; }
 </style>

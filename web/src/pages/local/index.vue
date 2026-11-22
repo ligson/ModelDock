@@ -10,3 +10,13 @@ async function manage(m:ModelManifest){await api.manage(m);await load();message.
 function remove(m:ModelManifest){Modal.confirm({title:'删除模型',content:m.managed?'是否同时删除磁盘文件？此操作无法撤销。':'只从索引中移除，保留磁盘文件。',okText:'继续',cancelText:'取消',async onOk(){await api.deleteModel(m.id,m.managed);await load();message.success('处理完成')}})}
 onMounted(load)
 </script>
+<style scoped>
+.page { max-width: 1280px; margin: 0 auto; min-width: 0; }
+.capability-filter { margin: 4px 0 18px; }
+.page :deep(.ant-row) { align-items: stretch; }
+.page :deep(.ant-col) { display: flex; min-width: 0; }
+.page :deep(.local-model-card) { width: 100%; height: 100%; min-width: 0; }
+.page :deep(.local-model-card .ant-card-head-title) { min-width: 0; overflow-wrap: anywhere; }
+.page :deep(.local-model-card .ant-card-body) { min-width: 0; }
+.page :deep(.local-model-card .path) { overflow-wrap: anywhere; word-break: break-word; }
+</style>
