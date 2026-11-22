@@ -1273,7 +1273,8 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	v, e := source.Search(ctx, src, q)
 	if e != nil {
-		http.Error(w, "模型源搜索失败，请检查网络连接或稍后重试", 502)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) { http.Error(w, "模型源搜索超时：请检查网络、代理或稍后重试", 504); return }
+		http.Error(w, fmt.Sprintf("模型源搜索失败（%s）：%v", src, e), 502)
 		return
 	}
 	writeJSON(w, v)
