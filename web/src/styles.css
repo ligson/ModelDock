@@ -48,6 +48,29 @@ body{background:var(--theme-bg);color:var(--theme-text)}.content{background:var(
 [data-theme="vermilion"]{--theme-bg:#fff7ed;--theme-surface:#fffdf9;--theme-text:#3c2824;--theme-muted:#8a6d63;--theme-border:#ecd8ca;--theme-accent:#c7473a;--theme-sidebar:#3a211f;--theme-scroll:#d88b7f;--theme-scroll-track:#f8e8df}
 [data-theme="celadon"]{--theme-bg:#edf7f3;--theme-surface:#fbfffd;--theme-text:#173b36;--theme-muted:#64857e;--theme-border:#c9e2da;--theme-accent:#2b8874;--theme-sidebar:#123b36;--theme-scroll:#76b6a5;--theme-scroll-track:#dff0eb}
 [data-theme="bamboo"]{--theme-bg:#f7f5e9;--theme-surface:#fffef8;--theme-text:#263b29;--theme-muted:#71806d;--theme-border:#dce2c9;--theme-accent:#537b52;--theme-sidebar:#203526;--theme-scroll:#8eae82;--theme-scroll-track:#e9eedb}
+.settings-card,.run-summary{border-color:var(--theme-border)}
+[data-theme="dark"] .ant-tabs-tab-btn,[data-theme="dark"] .ant-tabs-tab,[data-theme="dark"] .ant-tabs-nav-more,[data-theme="dark"] .ant-breadcrumb-link,[data-theme="dark"] .ant-breadcrumb-separator{color:var(--theme-text)!important}
+[data-theme="dark"] .ant-tabs-tab-active .ant-tabs-tab-btn{color:var(--theme-accent)!important}
+[data-theme="dark"] .ant-tabs-ink-bar{background:var(--theme-accent)!important}
+[data-theme="dark"] .ant-alert,[data-theme="dark"] .ant-alert-message,[data-theme="dark"] .ant-alert-description{color:var(--theme-text)!important}
+[data-theme="dark"] .ant-alert-info{background:color-mix(in srgb,var(--theme-accent) 14%,var(--theme-surface))!important;border-color:color-mix(in srgb,var(--theme-accent) 55%,var(--theme-border))!important}
+[data-theme="dark"] .ant-alert-warning{background:#342d1d!important;border-color:#806b32!important}
+[data-theme="dark"] .ant-alert-error{background:#3a2028!important;border-color:#8f3d4d!important}
+[data-theme="dark"] .ant-alert-icon{color:var(--theme-accent)!important}
+[data-theme="dark"] .ant-form-item-label>label,[data-theme="dark"] .ant-segmented-item-label,[data-theme="dark"] .ant-checkbox-wrapper,[data-theme="dark"] .ant-radio-wrapper{color:var(--theme-text)!important}
+[data-theme="dark"] .ant-btn,[data-theme="dark"] .ant-btn-default,[data-theme="dark"] .ant-btn-text,[data-theme="dark"] .ant-btn-link{color:var(--theme-text)}
+[data-theme="dark"] .ant-btn-primary{color:#fff!important}
+[data-theme="dark"] .ant-card,[data-theme="dark"] .ant-card-head,[data-theme="dark"] .ant-card-body,[data-theme="dark"] .ant-list,[data-theme="dark"] .ant-list-item{border-color:var(--theme-border)!important}
+[data-theme="dark"] .ant-list-item-meta-title,[data-theme="dark"] .ant-list-item-meta-description{overflow-wrap:anywhere}
+[data-theme="dark"] .ant-input-number-input,[data-theme="dark"] .ant-input-number-handler-wrap{color:var(--theme-text)!important}
+[data-theme="dark"] .markdown-body blockquote{background:color-mix(in srgb,var(--theme-bg) 70%,var(--theme-surface));border-color:var(--theme-border);color:var(--theme-muted)}
+[data-theme="dark"] .markdown-body code{background:#263449;color:#dbeafe}
+[data-theme="dark"] .markdown-body th{background:#263449;color:var(--theme-text)}
+[data-theme="dark"] .markdown-body pre{background:#0b1220;color:#e5e7eb}
+[data-theme="dark"] .setting-row,[data-theme="dark"] .summary-line,[data-theme="dark"] .chat-header p,[data-theme="dark"] .welcome,[data-theme="dark"] .eyebrow,[data-theme="dark"] .model-summary small{color:var(--theme-muted)!important}
+[data-theme="dark"] .welcome h2{color:var(--theme-text)!important}
+[data-theme="dark"] .local-model-card .ant-card-actions .ant-btn-default{color:var(--theme-text)!important}
+[data-theme="dark"] .ant-empty-normal .ant-empty-description{color:var(--theme-muted)!important}
 .local-model-card .ant-card-head-wrapper{align-items:flex-start}.local-model-card .ant-card-head-title{min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.45;padding-right:8px}.local-model-card .ant-card-extra{flex:none;padding-top:18px}.local-model-card .model-source-link{display:inline-flex;flex:none;margin-left:8px}
 .interaction-workspace .send-button{width:40px!important;min-width:40px!important;height:40px;padding:0!important;border-radius:12px!important}.interaction-workspace .send-button .anticon{font-size:17px}
 .composer-bar > .ant-upload-wrapper{position:absolute;left:10px;top:50%;z-index:2;transform:translateY(-50%)}.composer-bar > .ant-upload-wrapper .composer-tool{display:inline-flex;align-items:center;justify-content:center}.composer-bar > textarea{padding-left:4px!important}
