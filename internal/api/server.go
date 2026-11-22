@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	stdruntime "runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1904,23 +1905,54 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 	for _, path := range paths {
 		args = append(args, "-i", path)
 	}
+	inputArgs := append([]string{}, args...)
 	filters := make([]string, 0, len(paths))
 	for i := range paths {
 		filters = append(filters, fmt.Sprintf("[%d:v:0]setpts=PTS-STARTPTS,fps=24,format=yuv420p[v%d];[%d:a:0]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a%d]", i, i, i, i))
 	}
-	concatInputs := strings.Builder{}
-	for i := range paths {
-		fmt.Fprintf(&concatInputs, "[v%d][a%d]", i, i)
+	// Crossfade every boundary instead of hard-cutting between clips. Offsets
+	// use measured durations because each MLX clip can be a few frames longer.
+	videoLabel, audioLabel := "v0", "a0"
+	cumulative := 0.0
+	transition := 0.35
+	for i := 1; i < len(paths); i++ {
+		cumulative += mediaDuration(paths[i-1])
+		if cumulative <= 0 {
+			cumulative = float64(i) * 5.0
+		}
+		offset := cumulative - float64(i)*transition
+		nextVideo, nextAudio := fmt.Sprintf("vx%d", i), fmt.Sprintf("ax%d", i)
+		filters = append(filters, fmt.Sprintf("[%s][v%d]xfade=transition=fade:duration=%.2f:offset=%.3f[%s]", videoLabel, i, transition, offset, nextVideo))
+		filters = append(filters, fmt.Sprintf("[%s][a%d]acrossfade=d=%.2f:c1=tri:c2=tri[%s]", audioLabel, i, transition, nextAudio))
+		videoLabel, audioLabel = nextVideo, nextAudio
 	}
-	filters = append(filters, fmt.Sprintf("%sconcat=n=%d:v=1:a=1[v][a]", concatInputs.String(), len(paths)))
+	filters = append(filters, fmt.Sprintf("[%s]copy[v];[%s]anull[a]", videoLabel, audioLabel))
 	args = append(args, "-filter_complex", strings.Join(filters, ";"), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", outPath)
 	if output, runErr := exec.CommandContext(ctx, engine.Path, args...).CombinedOutput(); runErr != nil {
-		detail := strings.TrimSpace(string(output))
-		if detail == "" {
-			detail = runErr.Error()
+		// xfade is optional: if an unusual input rejects it, retry with the
+		// normalized concat filter so the task still produces a playable file.
+		fallbackFilters := make([]string, 0, len(paths)+1)
+		for i := range paths {
+			fallbackFilters = append(fallbackFilters, fmt.Sprintf("[%d:v:0]setpts=PTS-STARTPTS,fps=24,format=yuv420p[v%d];[%d:a:0]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a%d]", i, i, i, i))
 		}
-		http.Error(w, "视频合成失败："+detail, http.StatusBadGateway)
-		return
+		labels := strings.Builder{}
+		for i := range paths {
+			fmt.Fprintf(&labels, "[v%d][a%d]", i, i)
+		}
+		fallbackFilters = append(fallbackFilters, fmt.Sprintf("%sconcat=n=%d:v=1:a=1[v][a]", labels.String(), len(paths)))
+		fallbackArgs := append([]string{}, inputArgs...)
+		fallbackArgs = append(fallbackArgs, "-filter_complex", strings.Join(fallbackFilters, ";"), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", outPath)
+		if fallback, fallbackErr := exec.CommandContext(ctx, engine.Path, fallbackArgs...).CombinedOutput(); fallbackErr != nil {
+			detail := strings.TrimSpace(string(fallback))
+			if detail == "" {
+				detail = strings.TrimSpace(string(output))
+				if detail == "" {
+					detail = runErr.Error()
+				}
+			}
+			http.Error(w, "视频合成失败："+detail, http.StatusBadGateway)
+			return
+		}
 	}
 	info, err := os.Stat(outPath)
 	if err != nil || info.Size() == 0 {
@@ -1979,6 +2011,22 @@ func (s *Server) videoBatches(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+func mediaDuration(path string) float64 {
+	probe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		probe = "/opt/homebrew/bin/ffprobe"
+	}
+	out, err := exec.Command(probe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
+	if err != nil {
+		return 0
+	}
+	value, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil {
+		return 0
+	}
+	return value
 }
 func (s *Server) runtimePlan(w http.ResponseWriter, r *http.Request) {
 	var in struct {
