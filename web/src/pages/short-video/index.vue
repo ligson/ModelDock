@@ -127,16 +127,8 @@
               自动生成字幕</a-form-item
             ></a-form
           ></a-card
-        ><a-card title="制作流程" class="workbench-card"
-          ><a-steps
-            direction="vertical"
-            size="small"
-            :current="generating ? 1 : 0"
-            ><a-step title="拆解主题" description="生成视频结构和分镜" /><a-step
-              title="生成素材"
-              description="图片、视频、配音和音效" /><a-step
-              title="合成导出"
-              description="字幕、音乐和成片" /></a-steps></a-card></a-col
+        ><a-card title="制作工作流" class="workbench-card workflow-card"
+          ><a-steps direction="vertical" size="small"><a-step v-for="step in workflowSteps" :key="step.key" :title="step.title" :description="step.description" :status="step.status" /></a-steps><a-alert v-if="workflowError" type="error" show-icon message="任务需要处理" :description="workflowError" style="margin-top:16px" /></a-card></a-col
     ></a-row>
   </div>
 </template>
@@ -205,6 +197,19 @@ const queueEstimate = computed(() => averageShotMs.value * Math.max(0, shots.val
 const currentStepIndex = computed(() => { const index = currentJob.value?.steps.findIndex(step => step.status === "running") ?? -1; return index >= 0 ? index : Math.max(0, (currentJob.value?.steps.length || 1) - 1); });
 const currentPhaseLabel = computed(() => ({ analyzing: "正在分析脚本", planning: "正在规划运行方案", loading: "正在加载模型", acting: "正在生成当前分镜", testing: "正在检查生成结果", completed: "当前分镜已完成", failed: "当前分镜失败" } as Record<string, string>)[currentJob.value?.phase || ""] || (activeBatchRunning.value ? "正在准备当前分镜" : "任务已暂停"));
 const currentJobMessage = computed(() => currentJob.value?.message || "");
+const workflowError = computed(() => currentJob.value?.error || jobError.value || currentJob.value?.warning || "");
+const workflowSteps = computed(() => {
+  const videoDone = shots.value.length > 0 && queueCompleted.value === shots.value.length;
+  const videoFailed = currentJob.value?.status === "failed" || Boolean(jobError.value);
+  return [
+    { key: "plan", title: "脚本规划", description: planning.value ? "本地文本模型正在解析" : shots.value.length ? `已生成 ${shots.value.length} 个分镜草稿` : "等待解析脚本", status: planning.value ? "process" : shots.value.length ? "finish" : "wait" },
+    { key: "storyboard", title: "确认分镜", description: shots.value.length ? "可编辑画面、旁白和字幕" : "等待脚本规划", status: shots.value.length ? "finish" : "wait" },
+    { key: "keyframe", title: "关键帧（可选）", description: Object.keys(keyframeBusy.value).some(key => keyframeBusy.value[Number(key)]) ? "正在生成关键帧" : shots.value.some(shot => shot.keyframeURL) ? "已生成部分参考图" : "可用本地图片模型生成参考图", status: Object.keys(keyframeBusy.value).some(key => keyframeBusy.value[Number(key)]) ? "process" : shots.value.some(shot => shot.keyframeURL) ? "finish" : "wait" },
+    { key: "video", title: "视频片段", description: videoFailed ? "有分镜失败，可单独重试" : generating.value ? `${queueCompleted.value}/${shots.value.length} 个分镜已完成` : videoDone ? "全部分镜已完成" : "等待开始生成", status: videoFailed ? "error" : generating.value ? "process" : videoDone ? "finish" : "wait" },
+    { key: "voice", title: "中文旁白", description: voice.value === "暂不配音" ? "已选择静音" : videoDone ? "随分镜生成并处理" : "等待视频片段完成", status: voice.value === "暂不配音" ? "finish" : videoDone ? "finish" : "wait" },
+    { key: "compose", title: "合成导出", description: composeStatus.value === "合成中" ? "ffmpeg 正在统一音视频时间轴" : composeStatus.value === "已完成" ? "成片已生成，可播放和下载" : "等待所有片段完成", status: composeStatus.value === "合成中" ? "process" : composeStatus.value === "已完成" ? "finish" : "wait" },
+  ] as Array<{ key: string; title: string; description: string; status: "wait" | "process" | "finish" | "error" }>;
+});
 function formatDuration(value: number) { const seconds = Math.max(0, Math.round(value / 1000)); return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`; }
 function persistBatch(status: string) {
   if (!activeBatch.value) return;
@@ -563,4 +568,6 @@ onUnmounted(() => window.clearInterval(activePollTimer));
 .scene-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .scene-editor :deep(.ant-input) { line-height: 1.6; }
 .keyframe-preview { display: block; width: 160px; max-height: 160px; margin-top: 10px; object-fit: cover; border-radius: 8px; border: 1px solid var(--theme-border); }
+.workflow-card :deep(.ant-steps-item-description) { line-height: 1.5; }
+.workflow-card :deep(.ant-alert-description) { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
