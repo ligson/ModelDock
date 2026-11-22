@@ -1871,6 +1871,7 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	listPath := filepath.Join(outDir, fmt.Sprintf("compose-%d.txt", time.Now().UnixNano()))
 	list, cleanup := strings.Builder{}, func() { _ = os.Remove(listPath) }
+	paths := make([]string, 0, len(in.Artifacts))
 	for _, raw := range in.Artifacts {
 		name := filepath.Base(strings.TrimPrefix(strings.TrimSpace(raw), "/api/artifacts/"))
 		if name == "." || name == "" || strings.Contains(name, "..") || strings.EqualFold(filepath.Ext(name), ".mp3") {
@@ -1884,6 +1885,7 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "找不到视频片段："+name, http.StatusNotFound)
 			return
 		}
+		paths = append(paths, path)
 		fmt.Fprintf(&list, "file '%s'\n", strings.ReplaceAll(path, "'", "'\\''"))
 	}
 	if err = os.WriteFile(listPath, []byte(list.String()), 0600); err != nil {
@@ -1895,10 +1897,23 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 	outPath := filepath.Join(outDir, fmt.Sprintf("modeldock-composed-%d.mp4", time.Now().UnixNano()))
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
 	defer cancel()
-	// Always re-encode the concat output. Stream-copying clips with different
-	// audio lengths leaves discontinuous timestamps that browsers may stop after
-	// the first segment. apad keeps the audio track aligned with the full video.
-	args := []string{"-y", "-fflags", "+genpts", "-f", "concat", "-safe", "0", "-i", listPath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-r", "24", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-af", "apad", "-shortest", "-movflags", "+faststart", outPath}
+	// Normalize each input before concatenation. MLX/system TTS clips can carry
+	// 32 kHz or 48 kHz AAC; concat demuxer assumes identical stream headers and
+	// otherwise fails with sample-rate index errors.
+	args := []string{"-y", "-fflags", "+genpts"}
+	for _, path := range paths {
+		args = append(args, "-i", path)
+	}
+	filters := make([]string, 0, len(paths))
+	for i := range paths {
+		filters = append(filters, fmt.Sprintf("[%d:v:0]setpts=PTS-STARTPTS,fps=24,format=yuv420p[v%d];[%d:a:0]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a%d]", i, i, i, i))
+	}
+	concatInputs := strings.Builder{}
+	for i := range paths {
+		fmt.Fprintf(&concatInputs, "[v%d][a%d]", i, i)
+	}
+	filters = append(filters, fmt.Sprintf("%sconcat=n=%d:v=1:a=1[v][a]", concatInputs.String(), len(paths)))
+	args = append(args, "-filter_complex", strings.Join(filters, ";"), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", outPath)
 	if output, runErr := exec.CommandContext(ctx, engine.Path, args...).CombinedOutput(); runErr != nil {
 		detail := strings.TrimSpace(string(output))
 		if detail == "" {
