@@ -145,6 +145,8 @@ onMounted(async () => { try { const [detected, popular] = await Promise.all([api
 .market-page { max-width: 1280px; margin: 0 auto; min-width: 0; }
 .market-page > .ant-card { overflow: hidden; }
 .filters { margin-bottom: 18px; flex-wrap: wrap; }
+.market-page .filters { display: flex; position: relative; z-index: 1; margin-bottom: 26px; padding-bottom: 2px; }
+.market-page .filters + .ant-alert { margin-top: 0; clear: both; }
 .recommended-list { margin-top: 18px; border: 1px solid var(--theme-border); border-radius: 8px; overflow: hidden; }
 .model-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 18px 20px; border-bottom: 1px solid var(--theme-border); min-width: 0; }
 .model-row:last-child { border-bottom: 0; }

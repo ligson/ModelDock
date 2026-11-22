@@ -12,7 +12,7 @@ onMounted(load)
 </script>
 <style scoped>
 .page { max-width: 1280px; margin: 0 auto; min-width: 0; }
-.capability-filter { margin: 4px 0 18px; }
+.capability-filter { display: flex; position: relative; z-index: 1; margin: 4px 0 28px; padding-bottom: 2px; }
 .page :deep(.ant-row) { align-items: stretch; }
 .page :deep(.ant-col) { display: flex; min-width: 0; }
 .page :deep(.local-model-card) { width: 100%; height: 100%; min-width: 0; }
