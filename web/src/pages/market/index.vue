@@ -16,8 +16,7 @@
         <a-tab-pane key="search" tab="搜索 Hugging Face" />
       </a-tabs>
       <template v-if="tab !== 'search'">
-        <a-space wrap class="filters"><a-button v-for="item in categories" :key="item.value" :type="category === item.value ? 'primary' : 'default'" @click="category = item.value">{{ item.label }}</a-button></a-space>
-        <a-alert v-if="hardwareNotice" :message="hardwareNotice" type="info" show-icon />
+        <div class="market-controls"><a-space wrap class="filters"><a-button v-for="item in categories" :key="item.value" :type="category === item.value ? 'primary' : 'default'" @click="category = item.value">{{ item.label }}</a-button></a-space><a-alert v-if="hardwareNotice" :message="hardwareNotice" type="info" show-icon /></div>
         <div class="recommended-list">
           <div v-for="item in filteredCatalog" :key="item.id" class="model-row">
             <div class="model-main"><div class="model-title"><strong>{{ item.name }}</strong><a-tag>{{ item.category }}</a-tag><a :href="sourceURL(item.source, item.id)" target="_blank" rel="noreferrer" class="detail-link"><LinkOutlined /> 详情</a></div><div class="model-description">{{ item.description }}</div><div class="model-meta">{{ item.format }} · {{ compatibility(item).reason }}</div></div>
@@ -145,9 +144,10 @@ onMounted(async () => { try { const [detected, popular] = await Promise.all([api
 .market-page { max-width: 1280px; margin: 0 auto; min-width: 0; }
 .market-page > .ant-card { overflow: hidden; }
 .filters { margin-bottom: 18px; flex-wrap: wrap; }
-.market-page .filters { display: flex; position: relative; z-index: 1; margin-bottom: 26px; padding-bottom: 2px; }
-.market-page .filters + .ant-alert { margin-top: 0; clear: both; }
-.recommended-list { margin-top: 18px; border: 1px solid var(--theme-border); border-radius: 8px; overflow: hidden; }
+.market-controls { display: flex; flex-direction: column; gap: 24px; width: 100%; min-width: 0; }
+.market-page .filters { display: flex; flex: none; position: relative; z-index: 1; margin: 0; padding: 0; }
+.market-controls :deep(.ant-alert) { position: relative; z-index: 0; margin: 0; }
+.recommended-list { margin-top: 28px; border: 1px solid var(--theme-border); border-radius: 8px; overflow: hidden; }
 .model-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 18px 20px; border-bottom: 1px solid var(--theme-border); min-width: 0; }
 .model-row:last-child { border-bottom: 0; }
 .model-main { flex: 1 1 0; min-width: 0; overflow: hidden; }

@@ -1,4 +1,4 @@
-<template><div class="page"><a-page-header title="本地模型" sub-title="数据库索引中的模型记录" extra=""><template #extra><a-button type="primary" :loading="scanning" @click="scan">扫描模型目录</a-button></template></a-page-header><a-alert v-if="notice" :message="notice" type="info" show-icon closable @close="notice=''" /><a-alert v-if="ollamaModels.length" message="Ollama 模型也已纳入统一模型索引，可在模型交互中直接使用。" type="info" show-icon /><a-space wrap class="capability-filter"><a-button v-for="item in capabilities" :key="item" :type="capability === item ? 'primary' : 'default'" @click="capability = item">{{ item }}</a-button></a-space><a-row :gutter="16"><a-col :xs="24" :lg="8" v-for="model in filteredModels" :key="model.id"><ModelCard :model="model" @test="test" @manage="manage" @unmanage="unmanage" @remove="remove" /></a-col></a-row><a-empty v-if="!filteredModels.length" description="没有匹配的本地模型" /></div></template>
+<template><div class="page"><a-page-header title="本地模型" sub-title="数据库索引中的模型记录" extra=""><template #extra><a-button type="primary" :loading="scanning" @click="scan">扫描模型目录</a-button></template></a-page-header><div class="local-controls"><a-alert v-if="notice" :message="notice" type="info" show-icon closable @close="notice=''" /><a-alert v-if="ollamaModels.length" message="Ollama 模型也已纳入统一模型索引，可在模型交互中直接使用。" type="info" show-icon /><a-space wrap class="capability-filter"><a-button v-for="item in capabilities" :key="item" :type="capability === item ? 'primary' : 'default'" @click="capability = item">{{ item }}</a-button></a-space></div><a-row :gutter="16" class="model-grid"><a-col :xs="24" :lg="8" v-for="model in filteredModels" :key="model.id"><ModelCard :model="model" @test="test" @manage="manage" @unmanage="unmanage" @remove="remove" /></a-col></a-row><a-empty v-if="!filteredModels.length" description="没有匹配的本地模型" /></div></template>
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
@@ -12,7 +12,9 @@ onMounted(load)
 </script>
 <style scoped>
 .page { max-width: 1280px; margin: 0 auto; min-width: 0; }
-.capability-filter { display: flex; position: relative; z-index: 1; margin: 4px 0 28px; padding-bottom: 2px; }
+.local-controls { display: flex; flex-direction: column; gap: 24px; width: 100%; min-width: 0; margin-bottom: 28px; }
+.capability-filter { display: flex; flex: none; position: relative; z-index: 1; margin: 0; padding: 0; }
+.model-grid { margin-top: 0; }
 .page :deep(.ant-row) { align-items: stretch; }
 .page :deep(.ant-col) { display: flex; min-width: 0; }
 .page :deep(.local-model-card) { width: 100%; height: 100%; min-width: 0; }
