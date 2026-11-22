@@ -73,7 +73,7 @@
           </div></a-card
         ><a-card title="历史作品" class="workbench-card history-card"
           ><a-empty v-if="!history.length" description="生成完成后会保存在这里" /><a-list v-else size="small" :data-source="history"
-            ><template #renderItem="{ item }"><a-list-item :class="{ 'history-selected': item.id === selectedHistoryId }" @click="restoreHistory(item)"><a-list-item-meta :title="item.title" :description="`${item.status} · ${item.format} · ${item.duration} · ${item.createdAt}`" /><a-space size="small"><a-button v-if="item.status.includes('生成中') || item.status.includes('暂停')" type="link" size="small" @click.stop="continueHistory(item)">继续</a-button><a-button v-if="item.status.includes('生成中') && activeBatch?.historyId === item.id" type="link" danger size="small" @click.stop="stopHistory(item)">停止</a-button><a-button v-if="item.artifactURL" type="link" size="small" @click.stop="restoreHistory(item)">查看</a-button><a-button type="link" danger size="small" @click.stop="deleteHistory(item)">删除</a-button></a-space></a-list-item></template></a-list
+            ><template #renderItem="{ item }"><a-list-item :class="{ 'history-selected': item.id === selectedHistoryId }" @click="restoreHistory(item)"><a-list-item-meta :title="item.title" :description="`${item.status} · ${item.format} · ${item.duration} · ${item.createdAt}`" /><a-space size="small"><a-button v-if="item.status.includes('生成中') || item.status.includes('暂停')" type="link" size="small" @click.stop="continueHistory(item)">继续</a-button><a-button v-if="item.status.includes('生成中') && activeBatch?.historyId === item.id" type="link" danger size="small" @click.stop="stopHistory(item)">停止</a-button><a-button v-if="item.artifactURL" type="link" size="small" @click.stop="restoreHistory(item)">查看</a-button><a-button v-if="item.artifacts?.length" type="link" size="small" :loading="recomposeBusy[item.id]" @click.stop="recomposeHistory(item)">重新合成</a-button><a-button type="link" danger size="small" @click.stop="deleteHistory(item)">删除</a-button></a-space></a-list-item></template></a-list
           ></a-card
         ><a-card v-if="shots.length > 1" title="队列进度" class="workbench-card queue-card"
           ><a-progress :percent="queuePercent" :status="queueStatus" /><div class="queue-summary"><strong>{{ queueCompleted }}/{{ shots.length }} 个分镜</strong><span>已耗时 {{ formatDuration(queueElapsed) }}</span><span v-if="queueEstimate > 0">预计还需 {{ formatDuration(queueEstimate) }}</span><span>后续：{{ composeStatus }}</span></div><a-steps v-if="currentJob" size="small" class="queue-steps" :current="currentStepIndex"><a-step v-for="step in currentJob.steps" :key="step.key" :title="step.label" :description="step.status === 'running' ? '进行中' : step.status === 'done' ? '已完成' : step.status === 'error' ? '失败' : '等待执行'" /></a-steps>
@@ -178,11 +178,12 @@ const plannerModel = ref("");
 const videoModel = ref("");
 const imageModel = ref("");
 const keyframeBusy = ref<Record<number, boolean>>({});
+const recomposeBusy = ref<Record<string, boolean>>({});
 const generating = ref(false);
 const planning = ref(false);
 const jobError = ref("");
 const artifact = ref<{ type: string; url: string }>();
-type HistoryItem = { id: string; title: string; prompt?: string; format: string; duration: string; videoPreset: string; createdAt: string; artifactURL?: string; status: string };
+type HistoryItem = { id: string; title: string; prompt?: string; format: string; duration: string; videoPreset: string; createdAt: string; artifactURL?: string; artifacts?: string[]; status: string };
 const history = ref<HistoryItem[]>([]);
 const selectedHistoryId = ref("");
 const currentJobId = ref("");
@@ -378,6 +379,8 @@ async function batchGenerate() {
       historyItem.status = `已完成 ${index + 1}/${queue.length}`; localStorage.setItem(historyKey, JSON.stringify(history.value));
     }
     composeStatus.value = "合成中";
+    historyItem.artifacts = artifacts;
+    localStorage.setItem(historyKey, JSON.stringify(history.value));
     const composed = await api.composeMedia(artifacts);
     composeStatus.value = "已完成";
     artifact.value = { type: "video", url: composed.artifactURL }; historyItem.artifactURL = composed.artifactURL; historyItem.status = "已完成"; localStorage.setItem(historyKey, JSON.stringify(history.value)); if (activeBatch.value) { activeBatch.value.endedAt = Date.now(); persistBatch("completed"); } activeBatch.value = undefined; localStorage.removeItem(batchKey);
@@ -486,6 +489,13 @@ async function retryScene(index: number) {
   if (item) await continueHistory(item);
 }
 async function retryCurrentScene() { await retryScene(activeBatch.value?.nextIndex || 0); }
+async function recomposeHistory(item: HistoryItem) {
+  if (!item.artifacts?.length) return;
+  recomposeBusy.value[item.id] = true;
+  try { const result = await api.composeMedia(item.artifacts); item.artifactURL = result.artifactURL; localStorage.setItem(historyKey, JSON.stringify(history.value)); message.success("视频已重新合成"); }
+  catch (error) { message.error(error instanceof Error ? error.message : "重新合成失败"); }
+  finally { recomposeBusy.value[item.id] = false; }
+}
 function deleteHistory(item: HistoryItem) {
   Modal.confirm({ title: "删除历史作品", content: `确定删除“${item.title}”的历史记录吗？已生成的视频文件不会删除。`, okText: "删除记录", cancelText: "取消", okType: "danger", async onOk() { history.value = history.value.filter(entry => entry.id !== item.id); localStorage.setItem(historyKey, JSON.stringify(history.value)); await api.deleteVideoBatch(item.id).catch(() => undefined); if (activeBatch.value?.historyId === item.id) { activeBatch.value = undefined; localStorage.removeItem(batchKey); generating.value = false; activeBatchRunning.value = false; } if (selectedHistoryId.value === item.id) { selectedHistoryId.value = ""; artifact.value = undefined; } message.success("历史作品记录已删除"); } });
 }
@@ -497,7 +507,13 @@ onMounted(async () => {
     const stored = await api.videoBatches();
     for (const record of stored.batches) {
       const saved = record.payload as { history?: HistoryItem; batch?: typeof activeBatch.value };
-      if (saved.history && !history.value.some(item => item.id === saved.history?.id)) history.value.push(saved.history);
+      if (saved.history) {
+        const artifacts = saved.batch?.shots?.map(shot => shot.artifactURL || "").filter(Boolean) || [];
+        if (artifacts.length) saved.history.artifacts = artifacts;
+        const existing = history.value.find(item => item.id === saved.history?.id);
+        if (existing && artifacts.length) existing.artifacts = artifacts;
+        else if (!existing) history.value.push(saved.history);
+      }
     }
     const running = stored.batches.find(record => record.status === "running" || record.status === "paused");
     if (running && !localStorage.getItem(batchKey)) { const saved = running.payload as { batch?: typeof activeBatch.value }; if (saved.batch) localStorage.setItem(batchKey, JSON.stringify(saved.batch)); }
