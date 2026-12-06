@@ -13,7 +13,15 @@
         <a-button v-if="release?.updateAvailable" type="primary" :loading="downloading" @click="download">下载更新包</a-button>
         <a-button v-if="release?.htmlURL" type="link" :href="release.htmlURL" target="_blank">打开 GitHub Release</a-button>
       </a-space>
-      <a-alert v-if="downloadedPath" type="success" show-icon class="download-alert" message="更新包已下载" :description="downloadedPath" />
+      <a-alert v-if="downloadedPath" type="success" show-icon class="download-alert" message="更新包已下载">
+        <template #description>
+          <div class="download-result">
+            <code>{{ downloadedPath }}</code>
+            <a-button size="small" type="link" @click="revealDownloaded">打开所在位置</a-button>
+          </div>
+          <div class="download-note">请退出 ModelDock 后安装或替换当前版本。运行中的程序不能直接覆盖自身文件。</div>
+        </template>
+      </a-alert>
     </a-card>
     <a-card v-if="release" title="版本改动" class="release-notes-card">
       <template #extra><a-typography-text type="secondary">{{ release.publishedAt ? new Date(release.publishedAt).toLocaleDateString() : '' }}</a-typography-text></template>
@@ -43,6 +51,10 @@ async function download() {
   downloading.value = true
   try { const result = await api.appUpdateDownload(); downloadedPath.value = result.path; message.success('更新包已下载') } catch (error) { message.error(error instanceof Error ? error.message : '下载更新包失败') } finally { downloading.value = false }
 }
+async function revealDownloaded() {
+  if (!downloadedPath.value) return
+  try { await api.revealFile(downloadedPath.value) } catch (error) { message.error(error instanceof Error ? error.message : '打开更新包位置失败') }
+}
 onMounted(check)
 </script>
 <style scoped>
@@ -53,6 +65,12 @@ onMounted(check)
 .version-summary strong { color: var(--theme-text); font-size: 20px; }
 .update-actions { margin-bottom: 4px; }
 .download-alert { margin-top: 18px; }
+.download-alert :deep(.ant-alert-message), .download-alert :deep(.ant-alert-description) { color: var(--theme-text) !important; }
+.download-alert :deep(.ant-alert-icon) { color: var(--theme-accent) !important; }
+.download-result { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.download-result code { display: block; min-width: 0; padding: 7px 9px; border: 1px solid var(--theme-border); border-radius: 6px; background: color-mix(in srgb, var(--theme-bg) 75%, var(--theme-surface)); color: var(--theme-text); overflow-wrap: anywhere; font-size: 12px; }
+.download-note { margin-top: 8px; color: var(--theme-muted); line-height: 1.6; }
+.download-alert :deep(.ant-btn-link) { color: var(--theme-accent); }
 .release-notes-card { margin-top: 16px; }
 .update-page :deep(.markdown-message) { color: var(--theme-text); }
 </style>

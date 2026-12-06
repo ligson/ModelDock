@@ -138,6 +138,8 @@ body{background:var(--theme-bg);color:var(--theme-text)}.content{background:var(
 .app-shell > .ant-layout-sider.ant-layout-sider-collapsed .ant-menu-item,
 .app-shell > .ant-layout-sider.ant-layout-sider-collapsed .ant-menu-submenu-title { margin-inline:4px!important; width:calc(100% - 8px); padding-inline:0!important; text-align:center; }
 .app-shell > .ant-layout-sider.ant-layout-sider-collapsed .ant-menu-sub .ant-menu-item { padding-inline:0!important; }
+.app-shell > .ant-layout-sider.ant-layout-sider-collapsed .brand { justify-content:center; padding-inline:0; }
+.app-shell > .ant-layout-sider.ant-layout-sider-collapsed .brand-mark { margin-inline:auto; }
 .interaction-workspace .composer-bar {
   min-height:92px;
   padding:10px 14px;
