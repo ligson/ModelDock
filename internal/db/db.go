@@ -59,6 +59,8 @@ func migrate(d *sql.DB) error {
 	CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 	CREATE TABLE IF NOT EXISTS generation_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
 	CREATE TABLE IF NOT EXISTS video_batches (id TEXT PRIMARY KEY, status TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
+	CREATE TABLE IF NOT EXISTS monitor_samples (id INTEGER PRIMARY KEY AUTOINCREMENT, sampled_at TEXT NOT NULL, payload TEXT NOT NULL);
+	CREATE INDEX IF NOT EXISTS idx_monitor_samples_time ON monitor_samples(sampled_at);
 	CREATE TABLE IF NOT EXISTS storage_roots (id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, name TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, available INTEGER NOT NULL DEFAULT 0, last_scanned TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);`)
 	if err != nil {
 		return err
@@ -97,6 +99,40 @@ func migrate(d *sql.DB) error {
 	}
 	_, _ = d.Exec(`UPDATE api_call_logs SET total_tokens=input_tokens+output_tokens, tokens_per_second=CASE WHEN latency_ms>0 THEN output_tokens*1000.0/latency_ms ELSE 0 END WHERE total_tokens=0`)
 	return nil
+}
+
+func (d *DB) SaveMonitorSample(ctx context.Context, sampledAt time.Time, payload string) error {
+	_, err := d.SQL.ExecContext(ctx, `INSERT INTO monitor_samples(sampled_at,payload) VALUES(?,?)`, sampledAt.UTC().Format(time.RFC3339Nano), payload)
+	return err
+}
+
+func (d *DB) MonitorSamples(ctx context.Context, since time.Time, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 4320
+	}
+	rows, err := d.SQL.QueryContext(ctx, `SELECT payload FROM monitor_samples WHERE sampled_at >= ? ORDER BY sampled_at ASC LIMIT ?`, since.UTC().Format(time.RFC3339Nano), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]string, 0)
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
+			return nil, err
+		}
+		result = append(result, payload)
+	}
+	return result, rows.Err()
+}
+
+func (d *DB) DeleteMonitorSamples(ctx context.Context, before *time.Time) error {
+	if before == nil {
+		_, err := d.SQL.ExecContext(ctx, `DELETE FROM monitor_samples`)
+		return err
+	}
+	_, err := d.SQL.ExecContext(ctx, `DELETE FROM monitor_samples WHERE sampled_at < ?`, before.UTC().Format(time.RFC3339Nano))
+	return err
 }
 
 func (d *DB) SaveConversion(ctx context.Context, job model.ConversionJob) error {

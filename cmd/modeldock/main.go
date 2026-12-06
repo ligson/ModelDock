@@ -146,6 +146,7 @@ func main() {
 	if err := server.RestoreConversions(context.Background()); err != nil {
 		fatalf("restore model conversions: %v", err)
 	}
+	server.StartMonitorSampler()
 
 	httpServer := &http.Server{Addr: addr, Handler: server.Handler()}
 	go func() {
@@ -161,6 +162,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(ctx)
+	server.StopMonitorSampler()
 	runtime.StopLlamaCPP()
 }
 

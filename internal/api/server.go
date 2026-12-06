@@ -51,6 +51,48 @@ type Server struct {
 	Conversations  map[string][]ChatMessage
 	ConversionMu   sync.RWMutex
 	Conversions    map[string]context.CancelFunc
+	monitorCancel  context.CancelFunc
+}
+
+func (s *Server) StartMonitorSampler() {
+	if s.DB == nil || s.monitorCancel != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.monitorCancel = cancel
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		sampleNow := func() {
+			sample := monitor.SampleNow(ctx)
+			payload, err := json.Marshal(sample)
+			if err == nil {
+				_ = s.DB.SaveMonitorSample(ctx, sample.Timestamp, string(payload))
+			}
+			days, _ := strconv.Atoi(s.DB.Setting(ctx, "monitor.retention_days", "7"))
+			if days < 1 {
+				days = 7
+			}
+			before := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
+			_ = s.DB.DeleteMonitorSamples(ctx, &before)
+		}
+		sampleNow()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sampleNow()
+			}
+		}
+	}()
+}
+
+func (s *Server) StopMonitorSampler() {
+	if s.monitorCancel != nil {
+		s.monitorCancel()
+		s.monitorCancel = nil
+	}
 }
 
 type ChatMessage struct {
@@ -190,6 +232,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/source/manifest", s.manifest)
 	mux.HandleFunc("/api/host", s.host)
 	mux.HandleFunc("/api/monitor", s.monitor)
+	mux.HandleFunc("/api/monitor/history", s.monitorHistory)
 	mux.HandleFunc("/api/monitor/hardware", s.monitorHardware)
 	mux.HandleFunc("/api/recommend", s.recommend)
 	mux.HandleFunc("/api/catalog", s.catalog)
@@ -204,6 +247,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/generate", s.generate)
 	mux.HandleFunc("/api/generate/jobs/", s.generationJob)
 	mux.HandleFunc("/api/uploads", s.upload)
+	mux.HandleFunc("/api/inputs/", s.inputFile)
 	mux.HandleFunc("/api/artifacts/", s.artifact)
 	mux.HandleFunc("/api/files/reveal", s.revealFile)
 	mux.HandleFunc("/api/media/compose", s.composeMedia)
@@ -2091,6 +2135,57 @@ func (s *Server) monitor(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, monitor.SampleNow(r.Context()))
 }
 
+func (s *Server) monitorHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		var input struct {
+			Days  int  `json:"days"`
+			Clear bool `json:"clear"`
+		}
+		if json.NewDecoder(r.Body).Decode(&input) != nil {
+			http.Error(w, "无效的监控设置", http.StatusBadRequest)
+			return
+		}
+		if input.Clear {
+			if err := s.DB.DeleteMonitorSamples(r.Context(), nil); err != nil {
+				http.Error(w, "清理监控数据失败", 500)
+				return
+			}
+			writeJSON(w, map[string]any{"days": input.Days, "cleared": true})
+			return
+		}
+		if input.Days < 1 || input.Days > 365 {
+			http.Error(w, "保留天数需要在 1 到 365 天之间", 400)
+			return
+		}
+		if err := s.DB.SetSetting(r.Context(), "monitor.retention_days", strconv.Itoa(input.Days)); err != nil {
+			http.Error(w, "保存监控设置失败", 500)
+			return
+		}
+		before := time.Now().UTC().Add(-time.Duration(input.Days) * 24 * time.Hour)
+		_ = s.DB.DeleteMonitorSamples(r.Context(), &before)
+		writeJSON(w, map[string]any{"days": input.Days})
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	days, _ := strconv.Atoi(s.DB.Setting(r.Context(), "monitor.retention_days", "7"))
+	if days < 1 {
+		days = 7
+	}
+	samples, err := s.DB.MonitorSamples(r.Context(), time.Now().UTC().Add(-time.Duration(days)*24*time.Hour), days*24*60)
+	if err != nil {
+		http.Error(w, "读取监控历史失败", 500)
+		return
+	}
+	result := make([]json.RawMessage, 0, len(samples))
+	for _, payload := range samples {
+		result = append(result, json.RawMessage(payload))
+	}
+	writeJSON(w, map[string]any{"days": days, "samples": result})
+}
+
 func (s *Server) monitorHardware(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -2554,7 +2649,26 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	writeJSON(w, map[string]string{"path": path})
+	writeJSON(w, map[string]string{"path": path, "url": "/api/inputs/" + url.PathEscape(filepath.Base(path))})
+}
+
+func (s *Server) inputFile(w http.ResponseWriter, r *http.Request) {
+	name := filepath.Base(strings.TrimPrefix(r.URL.Path, "/api/inputs/"))
+	if name == "." || name == "" || strings.Contains(name, "..") {
+		http.Error(w, "invalid input", http.StatusBadRequest)
+		return
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	path := filepath.Join(cache, "ModelDock", "inputs", name)
+	if _, err = os.Stat(path); err != nil {
+		http.Error(w, "input not found", http.StatusNotFound)
+		return
+	}
+	http.ServeFile(w, r, path)
 }
 
 func (s *Server) artifact(w http.ResponseWriter, r *http.Request) {
@@ -2585,7 +2699,8 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Artifacts []string `json:"artifacts"`
+		Artifacts []string  `json:"artifacts"`
+		Durations []float64 `json:"durations"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil || len(in.Artifacts) < 2 {
 		http.Error(w, "至少需要两个视频片段", http.StatusBadRequest)
@@ -2644,7 +2759,13 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 	inputArgs := append([]string{}, args...)
 	filters := make([]string, 0, len(paths))
 	for i := range paths {
-		filters = append(filters, fmt.Sprintf("[%d:v:0]setpts=PTS-STARTPTS,fps=24,format=yuv420p[v%d];[%d:a:0]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a%d]", i, i, i, i))
+		videoFilter := fmt.Sprintf("[%d:v:0]setpts=PTS-STARTPTS,fps=24,format=yuv420p", i)
+		audioFilter := fmt.Sprintf("[%d:a:0]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS", i)
+		if i < len(in.Durations) && in.Durations[i] > 0 {
+			videoFilter += fmt.Sprintf(",trim=duration=%.3f,setpts=PTS-STARTPTS", in.Durations[i])
+			audioFilter += fmt.Sprintf(",atrim=duration=%.3f,asetpts=PTS-STARTPTS", in.Durations[i])
+		}
+		filters = append(filters, fmt.Sprintf("%s[v%d];%s[a%d]", videoFilter, i, audioFilter, i))
 	}
 	// Crossfade every boundary instead of hard-cutting between clips. Offsets
 	// use measured durations because each MLX clip can be a few frames longer.
@@ -2652,7 +2773,11 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 	cumulative := 0.0
 	transition := 0.35
 	for i := 1; i < len(paths); i++ {
-		cumulative += mediaDuration(paths[i-1])
+		clipDuration := mediaDuration(paths[i-1])
+		if i-1 < len(in.Durations) && in.Durations[i-1] > 0 {
+			clipDuration = in.Durations[i-1]
+		}
+		cumulative += clipDuration
 		if cumulative <= 0 {
 			cumulative = float64(i) * 5.0
 		}
@@ -2669,7 +2794,13 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 		// normalized concat filter so the task still produces a playable file.
 		fallbackFilters := make([]string, 0, len(paths)+1)
 		for i := range paths {
-			fallbackFilters = append(fallbackFilters, fmt.Sprintf("[%d:v:0]setpts=PTS-STARTPTS,fps=24,format=yuv420p[v%d];[%d:a:0]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a%d]", i, i, i, i))
+			videoFilter := fmt.Sprintf("[%d:v:0]setpts=PTS-STARTPTS,fps=24,format=yuv420p", i)
+			audioFilter := fmt.Sprintf("[%d:a:0]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS", i)
+			if i < len(in.Durations) && in.Durations[i] > 0 {
+				videoFilter += fmt.Sprintf(",trim=duration=%.3f,setpts=PTS-STARTPTS", in.Durations[i])
+				audioFilter += fmt.Sprintf(",atrim=duration=%.3f,asetpts=PTS-STARTPTS", in.Durations[i])
+			}
+			fallbackFilters = append(fallbackFilters, fmt.Sprintf("%s[v%d];%s[a%d]", videoFilter, i, audioFilter, i))
 		}
 		labels := strings.Builder{}
 		for i := range paths {
