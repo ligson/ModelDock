@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.1.8 - 2026-12-06
+
+### Changes
+
+- 完善 macOS DMG 安装体验，增加指向 /Applications 的快捷方式，支持拖拽安装 ModelDock.app。
+
+
+## Unreleased
+
+### Desktop packaging
+
+- macOS DMG 增加 `/Applications` 快捷方式，支持把 ModelDock.app 直接拖入应用程序目录。
+
 ## v0.1.7 - 2026-12-06
 
 ### Changes

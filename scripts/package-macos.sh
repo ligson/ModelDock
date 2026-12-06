@@ -22,6 +22,9 @@ cp "$BINARY_DIR/modeldock" "$APP_DIR/Contents/MacOS/modeldock"
 cp "$BINARY_DIR/modeldock-desktop" "$APP_DIR/Contents/MacOS/modeldock-desktop"
 chmod 755 "$APP_DIR/Contents/MacOS/modeldock" "$APP_DIR/Contents/MacOS/modeldock-desktop"
 
+# Standard macOS drag-and-drop installation target.
+ln -s /Applications "$OUTPUT_DIR/$PACKAGE_NAME/Applications"
+
 qlmanage -t -s 1024 -o "$ICON_TMP" "$ROOT_DIR/web/public/modeldock-icon.svg" >/dev/null 2>&1
 SOURCE_ICON="$ICON_TMP/modeldock-icon.svg.png"
 if [[ ! -f "$SOURCE_ICON" ]]; then
