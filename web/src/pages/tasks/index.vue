@@ -7,6 +7,7 @@ onMounted(async()=>{await load();timer=window.setInterval(load,2500)});onUnmount
 </script>
 <style scoped>
 .tasks-page :deep(.ant-row) { align-items: stretch; }
+.tasks-page :deep(.ant-row) { row-gap: 16px; }
 .tasks-page :deep(.ant-col) { display:flex; min-width:0; }
 .tasks-page :deep(.task-card) { width:100%; height:100%; }
 </style>

@@ -38,5 +38,6 @@ onMounted(load)
 </script>
 <style scoped>
 .home-error { margin-bottom: 16px; }
+.home-metric-row,.home-card-row { row-gap:16px; }
 .home-metric-row :deep(.ant-col),.home-card-row :deep(.ant-col){display:flex;min-width:0}.home-metric-row :deep(.ant-card),.home-card-row :deep(.ant-card){width:100%;height:100%}.home-card-row :deep(.ant-card-head-title){min-width:0;white-space:normal;overflow-wrap:anywhere}.home-card-row :deep(.ant-card-body){min-height:132px}.home-card-row :deep(.ant-card-meta-description){min-height:48px;line-height:1.6;overflow-wrap:anywhere}
 </style>

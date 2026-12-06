@@ -158,3 +158,11 @@ body{background:var(--theme-bg);color:var(--theme-text)}.content{background:var(
 .composer-bar.has-attachment textarea { padding-top:30px; }
 .composer-bar .attachment-chip { position:absolute; left:58px; right:58px; top:7px; display:flex; align-items:center; gap:6px; max-width:calc(100% - 116px); min-width:0; margin:0; padding:4px 8px; z-index:1; }
 .composer-bar .attachment-chip span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.interaction-workspace .composer-bar > .ant-upload-wrapper { left:120px; }
+.interaction-workspace .composer-bar .send-button { right:120px; }
+.interaction-workspace .composer-bar .attachment-chip { left:120px; right:120px; max-width:calc(100% - 240px); }
+@media (max-width:760px) {
+  .interaction-workspace .composer-bar > .ant-upload-wrapper { left:62px; }
+  .interaction-workspace .composer-bar .send-button { right:62px; }
+  .interaction-workspace .composer-bar .attachment-chip { left:62px; right:62px; max-width:calc(100% - 124px); }
+}

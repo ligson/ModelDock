@@ -181,6 +181,7 @@ onMounted(async () => { try { const [detected, popular] = await Promise.all([api
 .market-search-stats { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; color: var(--theme-muted); font-size: 12px; line-height: 18px; }
 .market-page :deep(.ant-tag-orange) { background: color-mix(in srgb, #d48806 17%, var(--theme-surface)); border-color: color-mix(in srgb, #d48806 55%, var(--theme-border)); color: #ffd591; }
 .market-page :deep(.ant-card-body) { min-width: 0; }
+.market-page :deep(.ant-row) { row-gap: 16px; }
 .market-page :deep(.variant-list) { width: 100%; margin-top: 4px; border-top: 1px solid var(--theme-border); }
 .market-page :deep(.variant-list .ant-list-item) { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; padding: 14px 0; min-width: 0; }
 .market-page :deep(.variant-list .ant-list-item-meta) { flex: 1 1 180px; min-width: 0; }

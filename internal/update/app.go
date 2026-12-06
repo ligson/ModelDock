@@ -190,21 +190,24 @@ func releaseFromTag(tag, current string, desktop bool) Release {
 }
 
 func platformAssetName(tag string, desktop bool) string {
+	// GitHub tags include the leading "v", while release asset names use the
+	// semantic version without it.
+	version := strings.TrimPrefix(strings.TrimSpace(tag), "v")
 	platform := stdruntime.GOOS
 	arch := stdruntime.GOARCH
 	if platform == "darwin" {
 		if desktop {
-			return fmt.Sprintf("modeldock-desktop-%s-darwin-%s.dmg", tag, arch)
+			return fmt.Sprintf("modeldock-desktop-%s-darwin-%s.dmg", version, arch)
 		}
-		return fmt.Sprintf("modeldock-%s-darwin-%s.tar.gz", tag, arch)
+		return fmt.Sprintf("modeldock-%s-darwin-%s.tar.gz", version, arch)
 	}
 	if platform == "windows" {
 		if desktop {
-			return fmt.Sprintf("modeldock-desktop-%s-windows-amd64.zip", tag)
+			return fmt.Sprintf("modeldock-desktop-%s-windows-amd64.zip", version)
 		}
-		return fmt.Sprintf("modeldock-%s-windows-amd64.tar.gz", tag)
+		return fmt.Sprintf("modeldock-%s-windows-amd64.tar.gz", version)
 	}
-	return fmt.Sprintf("modeldock-%s-linux-%s.tar.gz", tag, arch)
+	return fmt.Sprintf("modeldock-%s-linux-%s.tar.gz", version, arch)
 }
 
 func Download(ctx context.Context, client *http.Client, release Release, kind string) (DownloadResult, error) {
@@ -250,7 +253,10 @@ func Download(ctx context.Context, client *http.Client, release Release, kind st
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		_ = tmp.Close()
-		return DownloadResult{}, fmt.Errorf("下载 ModelDock 更新失败: %s", resp.Status)
+		if resp.StatusCode == http.StatusNotFound {
+			return DownloadResult{}, fmt.Errorf("更新包不存在：%s。请先在 GitHub Release 页面确认该平台构建已完成", asset.Name)
+		}
+		return DownloadResult{}, fmt.Errorf("更新包下载失败：%s", resp.Status)
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(tmp, io.TeeReader(resp.Body, hash)); err != nil {

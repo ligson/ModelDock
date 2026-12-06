@@ -2970,7 +2970,7 @@ func (s *Server) checkAppUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	desktop := os.Getenv("MODELDOCK_DESKTOP") == "1"
+	desktop := os.Getenv("MODELDOCK_DESKTOP") == "1" || r.URL.Query().Get("desktop") == "1"
 	release, err := appupdate.Check(ctx, source.NewHTTPClient(30*time.Second), version.Value, desktop)
 	if err != nil {
 		http.Error(w, "检查 ModelDock 更新失败："+err.Error(), http.StatusBadGateway)
@@ -2991,7 +2991,7 @@ func (s *Server) downloadAppUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "更新请求格式不正确", http.StatusBadRequest)
 		return
 	}
-	desktop := os.Getenv("MODELDOCK_DESKTOP") == "1"
+	desktop := os.Getenv("MODELDOCK_DESKTOP") == "1" || r.URL.Query().Get("desktop") == "1"
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
 	release, err := appupdate.Check(ctx, source.NewHTTPClient(30*time.Second), version.Value, desktop)
