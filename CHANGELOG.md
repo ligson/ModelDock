@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.12 - 2026-12-06
+
+### Changes
+
+- 修复 Windows Inno Setup 安装包在 GitHub Actions 中因缺少中文语言包导致的构建失败。
+
+
 ## v0.1.11 - 2026-12-06
 
 ### Changes
@@ -26,6 +33,7 @@
 ### Windows packaging
 
 - Windows 发布增加带图标的 Inno Setup 安装包，支持自定义安装目录、开始菜单快捷方式和可选桌面快捷方式，同时保留便携 ZIP 版本。
+- 修复 GitHub Actions Windows runner 缺少 ChineseSimplified.isl 导致安装包构建失败的问题。
 
 ### Fixes
 

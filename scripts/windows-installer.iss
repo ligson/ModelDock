@@ -35,7 +35,7 @@ RestartApplications=no
 ChangesAssociations=no
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+; GitHub Actions 的 Inno Setup 精简安装不一定包含额外语言包，使用内置默认语言保证跨 runner 构建稳定。
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
