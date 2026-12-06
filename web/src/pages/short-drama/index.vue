@@ -79,7 +79,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { message } from "ant-design-vue";
 import { ReadOutlined } from "@ant-design/icons-vue";
 import { api } from "../../services/api";
@@ -95,6 +95,8 @@ const models = ref<ModelManifest[]>([]);
 const scriptModel = ref("");
 const videoModel = ref("");
 const voiceModel = ref("");
+const dramaProjectKey = "modeldock-short-drama-project";
+watch([project, episodes, aspect, scriptModel, videoModel, voiceModel], () => { localStorage.setItem(dramaProjectKey, JSON.stringify({ project: project.value, episodes: episodes.value, aspect: aspect.value, scriptModel: scriptModel.value, videoModel: videoModel.value, voiceModel: voiceModel.value })); });
 function modelOptions(capability: string) {
   return models.value
     .filter(
@@ -106,9 +108,10 @@ function modelOptions(capability: string) {
     .map((item) => ({ label: item.name, value: item.id }));
 }
 onMounted(async () => {
+  try { const saved = JSON.parse(localStorage.getItem(dramaProjectKey) || "null"); if (saved) { project.value = saved.project || project.value; episodes.value = saved.episodes || episodes.value; aspect.value = saved.aspect || aspect.value; scriptModel.value = saved.scriptModel || scriptModel.value; videoModel.value = saved.videoModel || videoModel.value; voiceModel.value = saved.voiceModel || voiceModel.value; } } catch { localStorage.removeItem(dramaProjectKey); }
   models.value = await api.models();
-  scriptModel.value = modelOptions("文本")[0]?.value || "";
-  videoModel.value = modelOptions("视频")[0]?.value || "";
-  voiceModel.value = modelOptions("音频")[0]?.value || "";
+  scriptModel.value = scriptModel.value || modelOptions("文本")[0]?.value || "";
+  videoModel.value = videoModel.value || modelOptions("视频")[0]?.value || "";
+  voiceModel.value = voiceModel.value || modelOptions("音频")[0]?.value || "";
 });
 </script>

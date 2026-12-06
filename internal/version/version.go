@@ -5,7 +5,7 @@
 package version
 
 // Value is the semantic version without the leading "v".
-var Value = "0.1.10"
+var Value = "0.1.11"
 
 // Tag returns the version in the format used by Git tags and GitHub Releases.
 func Tag() string {

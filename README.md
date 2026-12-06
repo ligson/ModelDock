@@ -197,7 +197,8 @@ RELEASE_NOTES="本次版本说明" ./scripts/release.sh
 脚本会递增版本号、更新 `CHANGELOG.md`、运行 Go 和前端检查、提交代码、创建 `v*` tag 并推送。GitHub Actions 随后构建以下产物并创建 GitHub Release：
 
 - macOS arm64 / x86_64 `.dmg` 桌面安装包，内含带图标的 `ModelDock.app`
-- Windows x86_64 桌面客户端 ZIP，内含带图标且隐藏命令行窗口的 `.exe`
+- Windows x86_64 桌面客户端安装包，支持自定义安装目录、开始菜单和可选桌面快捷方式，并内含应用图标
+- Windows x86_64 便携 ZIP，内含带图标且隐藏命令行窗口的 `.exe`
 - macOS arm64 / x86_64 服务端二进制
 - Linux arm64 / x86_64 服务端二进制
 - Windows x86_64 服务端二进制

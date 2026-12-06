@@ -118,6 +118,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Ensure Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
       - run: npm ci --prefix web
       - run: npm run typecheck --prefix web
       - run: npm run build --prefix web
@@ -132,11 +135,20 @@ jobs:
           $ldflags = "-s -w -X github.com/modeldock/modeldock/internal/version.Value=$version"
           go build -trimpath -ldflags "$ldflags -H=windowsgui" -o "$packageDir/modeldock.exe" ./cmd/modeldock
           go build -trimpath -tags "wails production" -ldflags "$ldflags -H=windowsgui" -o "$packageDir/modeldock-desktop.exe" ./cmd/modeldock-desktop
+          Copy-Item winres/modeldock.ico "$packageDir/modeldock.ico"
           Compress-Archive -Path $packageDir -DestinationPath "dist/modeldock-desktop-$version-windows-amd64.zip"
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "未找到 Inno Setup 6 编译器：$iscc" }
+          $sourcePath = (Resolve-Path $packageDir).Path
+          $outputPath = (Resolve-Path "dist").Path
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$sourcePath" "/DOutputDir=$outputPath" "scripts/windows-installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Windows 安装包构建失败，退出码：$LASTEXITCODE" }
       - uses: actions/upload-artifact@v5
         with:
           name: desktop-windows-amd64
-          path: dist/modeldock-desktop-*.zip
+          path: |
+            dist/modeldock-desktop-*.zip
+            dist/modeldock-setup-*.exe
 
   publish:
     name: Publish GitHub Release

@@ -205,11 +205,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/generate/jobs/", s.generationJob)
 	mux.HandleFunc("/api/uploads", s.upload)
 	mux.HandleFunc("/api/artifacts/", s.artifact)
+	mux.HandleFunc("/api/files/reveal", s.revealFile)
 	mux.HandleFunc("/api/media/compose", s.composeMedia)
 	mux.HandleFunc("/api/video/batches", s.videoBatches)
 	mux.HandleFunc("/api/runtime/plan", s.runtimePlan)
 	mux.HandleFunc("/api/runtime", s.runtime)
 	mux.HandleFunc("/api/runtime/engines", s.runtimeEngines)
+	mux.HandleFunc("/api/runtime/processes", s.runtimeProcesses)
 	mux.HandleFunc("/api/runtime/llama/start", s.startLlamaRuntime)
 	mux.HandleFunc("/api/runtime/llama/stop", s.stopLlamaRuntime)
 	mux.HandleFunc("/api/runtime/llama/status", s.llamaRuntimeStatus)
@@ -2358,6 +2360,24 @@ func (s *Server) runGeneration(ctx context.Context, job *GenerationJob, m model.
 		answer, err = reg.GenerateInput(ctx, m, input)
 	}
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			s.GenerationMu.Lock()
+			if job.Status == "running" {
+				job.Status, job.Phase = "cancelled", "cancelled"
+				job.Error, job.Message = "用户停止了任务", "任务已停止"
+				job.FinishedAt = time.Now().UTC()
+				for i := range job.Steps {
+					if job.Steps[i].Status == "running" || job.Steps[i].Status == "pending" {
+						job.Steps[i].Status = "stopped"
+						job.Steps[i].Detail = "用户停止了任务"
+						job.Steps[i].FinishedAt = job.FinishedAt
+					}
+				}
+			}
+			s.GenerationMu.Unlock()
+			s.persistGeneration(job)
+			return
+		}
 		s.GenerationMu.Lock()
 		job.Status = "failed"
 		job.Error = err.Error()
@@ -2462,11 +2482,11 @@ func (s *Server) generationJob(w http.ResponseWriter, r *http.Request) {
 		if job.Cancel != nil {
 			job.Cancel()
 		}
-		job.Status, job.Phase, job.Error, job.Message = "failed", "failed", "用户停止了任务", "任务已停止"
+		job.Status, job.Phase, job.Error, job.Message = "cancelled", "cancelled", "用户停止了任务", "任务已停止"
 		job.FinishedAt = time.Now().UTC()
 		for i := range job.Steps {
 			if job.Steps[i].Status == "running" || job.Steps[i].Status == "pending" {
-				job.Steps[i].Status = "error"
+				job.Steps[i].Status = "stopped"
 				job.Steps[i].Detail = "用户停止了任务"
 				job.Steps[i].FinishedAt = job.FinishedAt
 			}
@@ -2796,6 +2816,71 @@ func (s *Server) runtime(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = os.Setenv("MODELDOCK_RUNTIME_ROOT", root)
 	writeJSON(w, runtimeDirectoryStatus(root))
+}
+
+func (s *Server) runtimeProcesses(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		items, err := runtime.OrphanProcesses()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"processes": items})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var input struct {
+		PID int `json:"pid"`
+	}
+	if json.NewDecoder(r.Body).Decode(&input) != nil || input.PID <= 1 {
+		http.Error(w, "进程 ID 无效", http.StatusBadRequest)
+		return
+	}
+	if err := runtime.StopProcess(input.PID); err != nil {
+		http.Error(w, "停止运行时失败："+err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"pid": input.PID, "stopped": true})
+}
+
+func (s *Server) revealFile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var input struct {
+		Path string `json:"path"`
+	}
+	if json.NewDecoder(r.Body).Decode(&input) != nil || strings.TrimSpace(input.Path) == "" {
+		http.Error(w, "文件路径不能为空", http.StatusBadRequest)
+		return
+	}
+	path, err := filepath.Abs(input.Path)
+	if err != nil {
+		http.Error(w, "文件路径无效", http.StatusBadRequest)
+		return
+	}
+	if info, err := os.Stat(path); err != nil || info.IsDir() {
+		http.Error(w, "找不到生成文件", http.StatusNotFound)
+		return
+	}
+	var cmd *exec.Cmd
+	switch stdruntime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", "-R", path)
+	case "windows":
+		cmd = exec.Command("explorer.exe", "/select,", filepath.Clean(path))
+	default:
+		cmd = exec.Command("xdg-open", filepath.Dir(path))
+	}
+	if err := cmd.Start(); err != nil {
+		http.Error(w, "无法打开文件所在位置："+err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]any{"opened": true, "path": path})
 }
 
 type runtimeEngine struct {

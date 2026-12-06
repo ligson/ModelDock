@@ -3,6 +3,8 @@
     <a-page-header title="短视频工作台" sub-title="快速完成一条可发布的视频" />
     <a-row :gutter="18"
       ><a-col :xs="24" :lg="16"
+        ><a-card title="当前作品" class="project-card"
+          ><a-space wrap class="project-toolbar"><a-select v-model:value="activeProjectId" :options="projectOptions" class="project-select" /><a-button @click="createProject">新建作品</a-button><a-button @click="renameProject" :disabled="!activeProject">修改名称</a-button></a-space><a-typography-text type="secondary">一个作品可以持续修改脚本、分镜和生成参数，下面的历史记录都属于当前作品。</a-typography-text></a-card
         ><a-card title="创作输入"
           ><a-textarea
             v-model:value="brief"
@@ -71,8 +73,8 @@
               >下载生成素材</a
             >
           </div></a-card
-        ><a-card title="历史作品" class="workbench-card history-card"
-          ><a-empty v-if="!history.length" description="生成完成后会保存在这里" /><a-list v-else size="small" :data-source="history"
+        ><a-card title="作品记录" class="workbench-card history-card"
+          ><a-empty v-if="!projectHistory.length" description="当前作品还没有生成记录" /><a-list v-else size="small" :data-source="projectHistory"
             ><template #renderItem="{ item }"><a-list-item :class="{ 'history-selected': item.id === selectedHistoryId }" @click="restoreHistory(item)"><a-list-item-meta :title="item.title" :description="`${item.status} · ${item.format} · ${item.duration} · ${item.createdAt}`" /><a-space size="small"><a-button v-if="item.status.includes('生成中') || item.status.includes('暂停')" type="link" size="small" @click.stop="continueHistory(item)">继续</a-button><a-button v-if="item.status.includes('生成中') && activeBatch?.historyId === item.id" type="link" danger size="small" @click.stop="stopHistory(item)">停止</a-button><a-button v-if="item.artifactURL" type="link" size="small" @click.stop="restoreHistory(item)">查看</a-button><a-button v-if="item.artifacts?.length" type="link" size="small" :loading="recomposeBusy[item.id]" @click.stop="recomposeHistory(item)">重新合成</a-button><a-button type="link" danger size="small" @click.stop="deleteHistory(item)">删除</a-button></a-space></a-list-item></template></a-list
           ></a-card
         ><a-card v-if="shots.length > 1" title="队列进度" class="workbench-card queue-card"
@@ -88,7 +90,7 @@
           /><a-list v-else bordered :data-source="shots"
             ><template #renderItem="{ item, index }"
               ><a-list-item
-                ><div class="scene-editor"><div class="scene-editor-head"><strong>镜头 {{ index + 1 }} · {{ item.title }}</strong><a-space size="small"><a-tag>{{ item.status }}</a-tag><a-button size="small" :loading="keyframeBusy[index]" :disabled="!imageModel" @click="generateKeyframe(index)">生成关键帧</a-button><a v-if="item.artifactURL" :href="item.artifactURL" target="_blank">查看片段</a></a-space></div><a-textarea v-model:value="item.detail" :rows="3" placeholder="画面提示词、旁白和字幕" @change="saveStoryboard" /><img v-if="item.keyframeURL" class="keyframe-preview" :src="item.keyframeURL" alt="关键帧" /></div></a-list-item
+                ><div class="scene-editor"><div class="scene-editor-head"><strong>镜头 {{ index + 1 }} · {{ item.title }}</strong><a-space size="small"><a-tag>{{ item.status }}</a-tag><a-button size="small" :loading="keyframeBusy[index]" :disabled="!imageModel" @click="generateKeyframe(index)">生成关键帧</a-button><a v-if="item.artifactURL" :href="item.artifactURL" target="_blank">查看片段</a></a-space></div><a-textarea v-model:value="item.detail" :rows="3" placeholder="画面提示词、旁白和字幕" @change="saveStoryboard" /><div v-if="item.keyframeURL || item.artifactURL" class="artifact-actions"><img v-if="item.keyframeURL" class="keyframe-preview" :src="item.keyframeURL" alt="关键帧" @click="previewArtifact(item.keyframeURL, 'image')" /><video v-else-if="item.artifactURL" class="keyframe-preview" :src="item.artifactURL" muted preload="metadata" @click="previewArtifact(item.artifactURL, 'video')" /><a-button size="small" @click.stop="openArtifactLocation(item)">打开保存位置</a-button></div></div></a-list-item
               ></template
             ></a-list
           ></a-card
@@ -130,15 +132,16 @@
         ><a-card title="制作工作流" class="workbench-card workflow-card"
           ><a-steps direction="vertical" size="small"><a-step v-for="step in workflowSteps" :key="step.key" :title="step.title" :description="step.description" :status="step.status" /></a-steps><a-alert v-if="workflowError" type="error" show-icon message="任务需要处理" :description="workflowError" style="margin-top:16px" /></a-card></a-col
     ></a-row>
+    <a-modal v-model:open="previewOpen" :footer="null" width="860px" title="生成结果预览"><img v-if="previewType === 'image'" :src="previewURL" class="artifact-preview" alt="生成结果" /><video v-else :src="previewURL" class="artifact-preview" controls autoplay /></a-modal>
   </div>
 </template>
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
-import { message, Modal } from "ant-design-vue";
+import { computed, h, onMounted, onUnmounted, ref, watch } from "vue";
+import { Input, message, Modal } from "ant-design-vue";
 import { VideoCameraOutlined } from "@ant-design/icons-vue";
 import { api } from "../../services/api";
 import type { ModelManifest } from "../../types/api";
-type Shot = { title: string; detail: string; status: string; artifactURL?: string; keyframeURL?: string; keyframePath?: string; startedAt?: number; finishedAt?: number; elapsedMs?: number };
+type Shot = { title: string; detail: string; status: string; artifactURL?: string; artifactPath?: string; keyframeURL?: string; keyframePath?: string; startedAt?: number; finishedAt?: number; elapsedMs?: number };
 const brief = ref("");
 const format = ref("竖屏 9:16");
 const duration = ref("5 秒");
@@ -175,8 +178,12 @@ const generating = ref(false);
 const planning = ref(false);
 const jobError = ref("");
 const artifact = ref<{ type: string; url: string }>();
-type HistoryItem = { id: string; title: string; prompt?: string; format: string; duration: string; videoPreset: string; createdAt: string; artifactURL?: string; artifacts?: string[]; status: string };
+const previewOpen = ref(false); const previewURL = ref(''); const previewType = ref('image');
+type HistoryItem = { id: string; projectId?: string; title: string; prompt?: string; format: string; duration: string; videoPreset: string; createdAt: string; artifactURL?: string; artifacts?: string[]; status: string };
+type Project = { id: string; name: string; createdAt: string; updatedAt: string };
 const history = ref<HistoryItem[]>([]);
+const projects = ref<Project[]>([]);
+const activeProjectId = ref("");
 const selectedHistoryId = ref("");
 const currentJobId = ref("");
 const historyKey = "modeldock-short-video-history";
@@ -197,6 +204,15 @@ const queueEstimate = computed(() => averageShotMs.value * Math.max(0, shots.val
 const currentStepIndex = computed(() => { const index = currentJob.value?.steps.findIndex(step => step.status === "running") ?? -1; return index >= 0 ? index : Math.max(0, (currentJob.value?.steps.length || 1) - 1); });
 const currentPhaseLabel = computed(() => ({ analyzing: "正在分析脚本", planning: "正在规划运行方案", loading: "正在加载模型", acting: "正在生成当前分镜", testing: "正在检查生成结果", completed: "当前分镜已完成", failed: "当前分镜失败" } as Record<string, string>)[currentJob.value?.phase || ""] || (activeBatchRunning.value ? "正在准备当前分镜" : "任务已暂停"));
 const currentJobMessage = computed(() => currentJob.value?.message || "");
+const activeProject = computed(() => projects.value.find(project => project.id === activeProjectId.value));
+const projectOptions = computed(() => projects.value.map(project => ({ label: project.name, value: project.id })));
+const projectHistory = computed(() => history.value.filter(item => (item.projectId || "default-project") === activeProjectId.value));
+const projectStateKey = "modeldock-short-video-project-state";
+type ProjectState = { brief: string; format: string; targetDuration: number; videoPreset: string; style: string; voice: string; subtitles: boolean; plannerModel: string; videoModel: string; imageModel: string; shots: Shot[]; batch?: typeof activeBatch.value };
+function saveProjectState(id = activeProjectId.value) { if (!id) return; const all = JSON.parse(localStorage.getItem(projectStateKey) || "{}"); all[id] = { brief: brief.value, format: format.value, targetDuration: targetDuration.value, videoPreset: videoPreset.value, style: style.value, voice: voice.value, subtitles: subtitles.value, plannerModel: plannerModel.value, videoModel: videoModel.value, imageModel: imageModel.value, shots: shots.value, batch: activeBatch.value }; localStorage.setItem(projectStateKey, JSON.stringify(all)); }
+function loadProjectState(id: string) { const all = JSON.parse(localStorage.getItem(projectStateKey) || "{}"); const state = all[id] as ProjectState | undefined; if (!state) { brief.value = ""; shots.value = []; activeBatch.value = undefined; artifact.value = undefined; return; } brief.value = state.brief || ""; format.value = state.format || format.value; targetDuration.value = state.targetDuration || targetDuration.value; videoPreset.value = state.videoPreset || videoPreset.value; style.value = state.style || style.value; voice.value = state.voice || voice.value; subtitles.value = state.subtitles ?? subtitles.value; plannerModel.value = state.plannerModel || plannerModel.value; videoModel.value = state.videoModel || videoModel.value; imageModel.value = state.imageModel || imageModel.value; shots.value = state.shots || []; activeBatch.value = state.batch; artifact.value = undefined; }
+watch(activeProjectId, (id, previous) => { if (previous) saveProjectState(previous); if (id) { loadProjectState(id); persistProjects(); } });
+watch([brief, format, targetDuration, videoPreset, style, voice, subtitles, plannerModel, videoModel, imageModel, shots, activeBatch], () => { if (activeProjectId.value) saveProjectState(); }, { deep: true });
 const workflowError = computed(() => currentJob.value?.error || jobError.value || currentJob.value?.warning || "");
 const workflowSteps = computed(() => {
   const videoDone = shots.value.length > 0 && queueCompleted.value === shots.value.length;
@@ -211,12 +227,34 @@ const workflowSteps = computed(() => {
   ] as Array<{ key: string; title: string; description: string; status: "wait" | "process" | "finish" | "error" }>;
 });
 function formatDuration(value: number) { const seconds = Math.max(0, Math.round(value / 1000)); return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`; }
+function previewArtifact(url: string, type: string) { previewURL.value = url; previewType.value = type; previewOpen.value = true; }
+async function openArtifactLocation(item: Shot) { const path = item.keyframePath || item.artifactPath || ''; if (!path) { message.info('当前结果没有记录本地保存路径，请使用查看片段或浏览器下载'); return; } try { await api.revealFile(path); } catch (error) { message.error(error instanceof Error ? error.message : '打开保存位置失败'); } }
 function persistBatch(status: string) {
   if (!activeBatch.value) return;
   const historyItem = history.value.find(item => item.id === activeBatch.value?.historyId);
   const payload = { batch: activeBatch.value, history: historyItem };
   localStorage.setItem(batchKey, JSON.stringify(activeBatch.value));
   void api.saveVideoBatch(activeBatch.value.historyId, status, payload);
+}
+function persistProjects() {
+  localStorage.setItem("modeldock-short-video-projects", JSON.stringify(projects.value));
+  localStorage.setItem("modeldock-short-video-active-project", activeProjectId.value);
+}
+function ensureProject() {
+  const legacy = projects.value.find(project => project.id === "default-project");
+  if (!projects.value.length) projects.value.push({ id: "default-project", name: "未命名作品", createdAt: new Date().toLocaleString(), updatedAt: new Date().toLocaleString() });
+  if (!activeProjectId.value || !projects.value.some(project => project.id === activeProjectId.value)) activeProjectId.value = legacy?.id || projects.value[0].id;
+  history.value.forEach(item => { if (!item.projectId) item.projectId = "default-project"; });
+  persistProjects();
+}
+function createProject() {
+  let name = "新作品";
+  Modal.confirm({ title: "新建作品", content: h(Input, { value: name, maxlength: 80, autofocus: true, placeholder: "请输入作品名称", "onUpdate:value": (value: string) => { name = value; } }), okText: "创建", cancelText: "取消", onOk() { const trimmed = name.trim(); if (!trimmed) { message.warning("作品名称不能为空"); return Promise.reject(); } const now = new Date().toLocaleString(); const project = { id: `project-${Date.now()}`, name: trimmed, createdAt: now, updatedAt: now }; projects.value.unshift(project); activeProjectId.value = project.id; brief.value = ""; shots.value = []; artifact.value = undefined; activeBatch.value = undefined; selectedHistoryId.value = ""; persistProjects(); localStorage.removeItem(batchKey); message.success("作品已创建"); return Promise.resolve(); } });
+}
+function renameProject() {
+  if (!activeProject.value) return;
+  let name = activeProject.value.name;
+  Modal.confirm({ title: "修改作品名称", content: h(Input, { value: name, maxlength: 80, autofocus: true, placeholder: "请输入作品名称", "onUpdate:value": (value: string) => { name = value; } }), okText: "保存", cancelText: "取消", onOk() { const trimmed = name.trim(); if (!trimmed) { message.warning("作品名称不能为空"); return Promise.reject(); } activeProject.value!.name = trimmed; activeProject.value!.updatedAt = new Date().toLocaleString(); persistProjects(); return Promise.resolve(); } });
 }
 function saveStoryboard() {
   if (activeBatch.value) {
@@ -232,7 +270,7 @@ async function refreshActiveBatchStatus() {
     const state = await api.generationJob(activeBatch.value.currentJobId);
     currentJob.value = state;
     activeBatchRunning.value = state.status === "running";
-    if (!activeBatchRunning.value && state.status === "failed") { activeBatch.value.endedAt = activeBatch.value.endedAt || Date.now(); activeBatch.value.currentJobId = undefined; persistBatch("paused"); }
+    if (!activeBatchRunning.value && (state.status === "failed" || state.status === "cancelled")) { activeBatch.value.endedAt = activeBatch.value.endedAt || Date.now(); activeBatch.value.currentJobId = undefined; persistBatch("paused"); }
   } catch { activeBatchRunning.value = false; }
 }
 let timer: number | undefined;
@@ -297,7 +335,7 @@ async function waitForJobResponse(id: string): Promise<string> {
       try {
         const state = await api.generationJob(id);
         if (state.status === "completed") { if (poll) window.clearInterval(poll); resolve(state.response || ""); }
-        else if (state.status === "failed") { if (poll) window.clearInterval(poll); reject(new Error(state.error || state.message || "本地模型执行失败")); }
+        else if (state.status === "failed" || state.status === "cancelled") { if (poll) window.clearInterval(poll); reject(new Error(state.error || state.message || "任务已停止")); }
       } catch (error) { if (poll) window.clearInterval(poll); reject(error); }
     };
     void check(); poll = window.setInterval(check, 1000);
@@ -313,14 +351,14 @@ async function waitForVideo(promptText: string, imagePath = "") {
   if (submitted.status === "not_ready") throw new Error(submitted.message || "视频模型不可用");
   currentJobId.value = submitted.id;
   if (activeBatch.value) { activeBatch.value.currentJobId = submitted.id; activeBatch.value.currentTitle = activeBatch.value.shots[activeBatch.value.nextIndex]?.title; localStorage.setItem(batchKey, JSON.stringify(activeBatch.value)); }
-  return await new Promise<string>((resolve, reject) => {
+  return await new Promise<{ url: string; path: string }>((resolve, reject) => {
     let poll: number | undefined;
     const check = async () => {
       try {
         const state = await api.generationJob(submitted.id);
         currentJob.value = state;
-        if (state.status === "completed") { if (poll) window.clearInterval(poll); resolve(state.artifactURL || ""); }
-        else if (state.status === "failed") { if (poll) window.clearInterval(poll); reject(new Error(state.error || state.message || "生成失败")); }
+        if (state.status === "completed") { if (poll) window.clearInterval(poll); resolve({ url: state.artifactURL || "", path: state.artifactPath || "" }); }
+        else if (state.status === "failed" || state.status === "cancelled") { if (poll) window.clearInterval(poll); reject(new Error(state.error || state.message || "任务已停止")); }
       } catch (error) { if (poll) window.clearInterval(poll); reject(error); }
     };
     void check();
@@ -344,7 +382,7 @@ async function generateKeyframe(index: number) {
 async function waitForJob(id: string): Promise<Awaited<ReturnType<typeof api.generationJob>>> {
   return await new Promise((resolve, reject) => {
     let poll: number | undefined;
-    const check = async () => { try { const state = await api.generationJob(id); if (state.status === "completed") { if (poll) window.clearInterval(poll); resolve(state); } else if (state.status === "failed") { if (poll) window.clearInterval(poll); reject(new Error(state.error || state.message || "本地模型执行失败")); } } catch (error) { if (poll) window.clearInterval(poll); reject(error); } };
+    const check = async () => { try { const state = await api.generationJob(id); if (state.status === "completed") { if (poll) window.clearInterval(poll); resolve(state); } else if (state.status === "failed" || state.status === "cancelled") { if (poll) window.clearInterval(poll); reject(new Error(state.error || state.message || "任务已停止")); } } catch (error) { if (poll) window.clearInterval(poll); reject(error); } };
     void check(); poll = window.setInterval(check, 1000);
   });
 }
@@ -365,7 +403,7 @@ async function batchGenerate() {
   if (!brief.value.trim() || !videoModel.value) { message.warning(!brief.value.trim() ? "请先填写创作内容" : "请选择视频生成模型"); return; }
   generating.value = true; jobError.value = ""; artifact.value = undefined;
   const existing = activeBatch.value;
-  const historyItem: HistoryItem = existing ? (history.value.find(item => item.id === existing.historyId) || { id: existing.historyId, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: `${targetDuration.value} 秒`, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "继续中" }) : { id: `video-${Date.now()}`, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: `${targetDuration.value} 秒`, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "排队中" };
+  const historyItem: HistoryItem = existing ? (history.value.find(item => item.id === existing.historyId) || { id: existing.historyId, projectId: activeProjectId.value, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: `${targetDuration.value} 秒`, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "继续中" }) : { id: `video-${Date.now()}`, projectId: activeProjectId.value, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: `${targetDuration.value} 秒`, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "排队中" };
   if (!existing) activeBatch.value = { historyId: historyItem.id, prompt: brief.value.trim(), shots: shots.value, nextIndex: 0, startedAt: Date.now() };
   history.value = history.value.filter(item => item.id !== historyItem.id);
   history.value.unshift(historyItem);
@@ -379,7 +417,7 @@ async function batchGenerate() {
       const shot = queue[index]; shot.status = `生成中（${index + 1}/${queue.length}）`; shot.startedAt = Date.now(); composeStatus.value = "等待素材完成";
       historyItem.status = `生成中（${index + 1}/${queue.length}）`; localStorage.setItem(historyKey, JSON.stringify(history.value));
       if (activeBatch.value) { activeBatch.value.currentTitle = shot.title; persistBatch("running"); }
-      const url = await waitForVideo(shot.detail, shot.keyframePath || ""); shot.artifactURL = url; shot.status = "已完成"; shot.finishedAt = Date.now(); shot.elapsedMs = shot.finishedAt - (shot.startedAt || shot.finishedAt); artifacts.push(url);
+      const result = await waitForVideo(shot.detail, shot.keyframePath || ""); const url = result.url; shot.artifactURL = url; shot.artifactPath = result.path; shot.status = "已完成"; shot.finishedAt = Date.now(); shot.elapsedMs = shot.finishedAt - (shot.startedAt || shot.finishedAt); artifacts.push(url);
       if (activeBatch.value) { activeBatch.value.nextIndex = index + 1; persistBatch("running"); }
       historyItem.status = `已完成 ${index + 1}/${queue.length}`; localStorage.setItem(historyKey, JSON.stringify(history.value));
     }
@@ -409,7 +447,7 @@ async function generateVideo() {
   generating.value = true;
   jobError.value = "";
   artifact.value = undefined;
-  const historyItem: HistoryItem = { id: `video-${Date.now()}`, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: duration.value, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "生成中" };
+  const historyItem: HistoryItem = { id: `video-${Date.now()}`, projectId: activeProjectId.value, title: brief.value.trim().slice(0, 48), prompt: brief.value.trim(), format: format.value, duration: duration.value, videoPreset: videoPreset.value, createdAt: new Date().toLocaleString(), status: "生成中" };
   history.value.unshift(historyItem);
   history.value = history.value.slice(0, 50);
   selectedHistoryId.value = historyItem.id;
@@ -430,7 +468,7 @@ async function generateVideo() {
         window.clearInterval(timer);
         return true;
       }
-      if (state.status === "failed")
+      if (state.status === "failed" || state.status === "cancelled")
         throw new Error(state.error || state.message || "生成失败");
       return false;
     };
@@ -506,8 +544,11 @@ function deleteHistory(item: HistoryItem) {
 }
 onMounted(async () => {
   models.value = await api.models();
+  try { projects.value = JSON.parse(localStorage.getItem("modeldock-short-video-projects") || "[]"); } catch { projects.value = []; }
   const loadedHistory: HistoryItem[] = JSON.parse(localStorage.getItem(historyKey) || "[]");
   history.value = Array.from(new Map(loadedHistory.map(item => [item.id, item])).values());
+  try { activeProjectId.value = localStorage.getItem("modeldock-short-video-active-project") || ""; } catch { activeProjectId.value = ""; }
+  ensureProject();
   try {
     const stored = await api.videoBatches();
     for (const record of stored.batches) {
@@ -539,9 +580,9 @@ onMounted(async () => {
   }
   if (historyChanged) localStorage.setItem(historyKey, JSON.stringify(history.value));
   const video = modelOptions("视频");
-  videoModel.value = video[0]?.value || "";
+  videoModel.value = videoModel.value || video[0]?.value || "";
   const text = modelOptions("文本");
-  plannerModel.value = text[0]?.value || "";
+  plannerModel.value = plannerModel.value || text[0]?.value || "";
 });
 onUnmounted(() => window.clearInterval(timer));
 clockTimer = window.setInterval(() => { clockNow.value = Date.now(); }, 1000);
@@ -551,6 +592,9 @@ onUnmounted(() => window.clearInterval(activePollTimer));
 </script>
 <style scoped>
 .media-workbench { max-width: 1380px; }
+.project-card { margin-bottom: 18px; }
+.project-toolbar { margin-bottom: 12px; }
+.project-select { min-width: 260px; }
 .workbench-actions { align-items: center; width: 100%; }
 .workbench-actions :deep(.ant-select) { min-width: 118px; }
 .workbench-result { margin-top: 20px; padding: 16px; border: 1px solid var(--theme-border); border-radius: 12px; background: var(--theme-bg); }
@@ -568,9 +612,16 @@ onUnmounted(() => window.clearInterval(activePollTimer));
 .scene-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .scene-editor :deep(.ant-input) { line-height: 1.6; }
 .keyframe-preview { display: block; width: 160px; max-height: 160px; margin-top: 10px; object-fit: cover; border-radius: 8px; border: 1px solid var(--theme-border); }
+.artifact-actions { display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; }
+.keyframe-preview { cursor: zoom-in; }
+.artifact-preview { display:block; width:100%; max-height:72vh; object-fit:contain; border-radius:10px; background:#0b0d10; }
 .workflow-card :deep(.ant-steps-item) { min-width: 0; }
 .workflow-card :deep(.ant-steps-item-content) { min-width: 0; }
 .workflow-card :deep(.ant-steps-item-title), .workflow-card :deep(.ant-steps-item-description) { overflow-wrap: anywhere; white-space: normal; line-height: 1.5; }
 .workflow-card :deep(.ant-steps-item-description) { max-width: 100%; }
 .workflow-card :deep(.ant-alert-description) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.workflow-card :deep(.ant-steps-item-wait .ant-steps-item-icon) { background:color-mix(in srgb,var(--theme-bg) 60%,var(--theme-surface)); border-color:var(--theme-border); color:var(--theme-muted); }
+.workflow-card :deep(.ant-steps-item-wait .ant-steps-item-title), .workflow-card :deep(.ant-steps-item-wait .ant-steps-item-description) { color:var(--theme-muted); }
+[data-theme="dark"] .workflow-card :deep(.ant-steps-item-icon) { background:#202c3d!important; border-color:#53657e!important; color:var(--theme-muted)!important; }
+[data-theme="dark"] .workflow-card :deep(.ant-steps-item-process .ant-steps-item-icon) { background:var(--theme-accent)!important; border-color:var(--theme-accent)!important; color:#fff!important; }
 </style>

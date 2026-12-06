@@ -100,6 +100,12 @@
         <template #renderItem="{ item }"><a-list-item><a-list-item-meta :title="item.name" :description="item.path || item.source" /><template #actions><a-tag :color="item.installed ? 'green' : 'default'">{{ item.installed ? '可用' : '未发现' }}</a-tag><span>{{ item.version || '系统探测' }}</span></template></a-list-item></template>
       </a-list>
     </a-card>
+    <a-card v-if="section === 'other'" title="后台运行时进程" class="orphan-process-card">
+      <template #extra><a-button size="small" :loading="processLoading" @click="loadProcesses">重新检查</a-button></template>
+      <a-alert v-if="processes.length" type="warning" show-icon message="发现仍在后台运行的模型进程" description="如果 ModelDock 曾经异常退出，这些进程可能继续占用内存和显存。确认后可以单独停止。" />
+      <a-empty v-if="!processes.length" description="没有发现残留的模型运行时进程" />
+      <a-list v-else bordered :data-source="processes"><template #renderItem="{ item }"><a-list-item><a-list-item-meta :title="`${item.name} · PID ${item.pid}`" :description="item.command" /><a-button danger size="small" @click="stopProcess(item.pid)">停止进程</a-button></a-list-item></template></a-list>
+    </a-card>
   </div>
 </template>
 <script setup lang="ts">
@@ -161,6 +167,8 @@ const comfyInstallError = ref('')
 const logOpen = ref(false)
 const logPath = ref('')
 const logContent = ref('')
+const processes = ref<Array<{ pid: number; name: string; command: string; managed: boolean }>>([])
+const processLoading = ref(false)
 
 async function load() {
   loading.value = true
@@ -214,7 +222,9 @@ async function startComfy() {
 async function viewComfyLog() {
   try { const log = await api.comfyLog(); logPath.value = log.path; logContent.value = log.content; logOpen.value = true } catch (error) { message.error(error instanceof Error ? error.message : '读取 ComfyUI 日志失败') }
 }
-onMounted(load)
+async function loadProcesses() { processLoading.value = true; try { processes.value = (await api.runtimeProcesses()).processes } catch (error) { message.error(error instanceof Error ? error.message : '读取后台运行时失败') } finally { processLoading.value = false } }
+async function stopProcess(pid: number) { try { await api.stopRuntimeProcess(pid); message.success(`已请求停止进程 ${pid}`); await loadProcesses() } catch (error) { message.error(error instanceof Error ? error.message : '停止后台进程失败') } }
+onMounted(async () => { await load(); await loadProcesses() })
 </script>
 <style scoped>
 .runtime-page { max-width: 960px; }
