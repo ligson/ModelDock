@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.5 - 2026-12-06
+
+### Changes
+
+- 修复不同 macOS GitHub runner 的 DMG 打包兼容性，移除不受支持的磁盘卷标参数。
+
+
 ## v0.1.4 - 2026-12-06
 
 ### Changes

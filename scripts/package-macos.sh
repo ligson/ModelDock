@@ -58,6 +58,6 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 EOF
 
 mkdir -p "$OUTPUT_DIR"
-diskutil image create from --format UDZO --volname "ModelDock ${VERSION#v}" \
+diskutil image create from --format UDZO \
   "$OUTPUT_DIR/$PACKAGE_NAME" "$OUTPUT_DIR/$PACKAGE_NAME.dmg" >/dev/null
 echo "$OUTPUT_DIR/$PACKAGE_NAME.dmg"
