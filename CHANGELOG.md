@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.6 - 2026-12-06
+
+### Changes
+
+- 修复 macOS runner 不支持 UDZO 磁盘格式的问题，改用 hdiutil 和 ULFO 格式生成 DMG。
+
+
 ## v0.1.5 - 2026-12-06
 
 ### Changes
