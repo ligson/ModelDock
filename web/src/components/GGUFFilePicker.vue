@@ -66,6 +66,8 @@ function sizeLabel(size: number) {
 </script>
 
 <style scoped>
-.gguf-picker { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
-.file-note { font-size: 12px; line-height: 18px; }
+.gguf-picker { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; width: 100%; min-width: 0; padding: 4px 0; }
+.gguf-picker :deep(.ant-select) { width: min(100%, 420px); max-width: 100%; }
+.gguf-picker :deep(.ant-checkbox-wrapper) { max-width: 100%; line-height: 1.6; }
+.file-note { display: block; max-width: 100%; font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 </style>

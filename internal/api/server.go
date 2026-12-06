@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/modeldock/modeldock/internal/catalog"
+	"github.com/modeldock/modeldock/internal/convert"
 	"github.com/modeldock/modeldock/internal/db"
 	"github.com/modeldock/modeldock/internal/download"
 	"github.com/modeldock/modeldock/internal/host"
@@ -48,6 +49,8 @@ type Server struct {
 	Generations    map[string]*GenerationJob
 	ConversationMu sync.RWMutex
 	Conversations  map[string][]ChatMessage
+	ConversionMu   sync.RWMutex
+	Conversions    map[string]context.CancelFunc
 }
 
 type ChatMessage struct {
@@ -126,6 +129,25 @@ func (s *Server) RestoreGenerationJobs(ctx context.Context) error {
 		s.Generations[job.ID] = &copy
 		if job.Status == "failed" && record.Status == "running" {
 			s.persistGeneration(&copy)
+		}
+	}
+	return nil
+}
+
+// RestoreConversions marks conversions whose worker disappeared with the
+// service as failed and keeps their diagnostic record for the user.
+func (s *Server) RestoreConversions(ctx context.Context) error {
+	jobs, err := s.DB.Conversions(ctx, "")
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if job.Status == "running" || job.Status == "queued" {
+			job.Status = "failed"
+			job.Error = "ModelDock 服务重启导致转换进程中断，请重新点击转换"
+			if err := s.DB.SaveConversion(ctx, job); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1350,6 +1372,14 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) model(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/models/")
+	if strings.HasPrefix(id, "conversions/") {
+		s.conversion(w, r, strings.TrimPrefix(id, "conversions/"))
+		return
+	}
+	if strings.HasSuffix(id, "/convert") && r.Method == http.MethodPost {
+		s.startModelConversion(w, r, strings.TrimSuffix(id, "/convert"))
+		return
+	}
 	if r.Method == http.MethodPatch && strings.HasSuffix(id, "/alias") {
 		id = strings.TrimSuffix(id, "/alias")
 		var input struct {
@@ -1432,6 +1462,118 @@ func (s *Server) model(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Error(w, "method not allowed", 405)
+}
+
+func (s *Server) conversion(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodGet || id == "" {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	job, err := s.DB.Conversion(r.Context(), id)
+	if err != nil {
+		http.Error(w, "转换任务不存在", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, job)
+}
+
+func (s *Server) startModelConversion(w http.ResponseWriter, r *http.Request, modelID string) {
+	if modelID == "" {
+		http.Error(w, "模型 ID 不能为空", http.StatusBadRequest)
+		return
+	}
+	m, err := s.DB.Model(r.Context(), modelID)
+	if err != nil {
+		http.Error(w, "模型不存在", http.StatusNotFound)
+		return
+	}
+	if !strings.EqualFold(m.Format, "safetensors") {
+		http.Error(w, "只有 SafeTensors 文本模型需要转换为 GGUF", http.StatusBadRequest)
+		return
+	}
+	if !m.Available || m.LocalPath == "" {
+		http.Error(w, "模型文件尚未下载完成，请先下载并扫描模型", http.StatusConflict)
+		return
+	}
+	if modelLooksLikeImageOrVideo(m) {
+		http.Error(w, "图片或视频 SafeTensors 不能转换为 GGUF，请使用 ComfyUI/Diffusers 运行", http.StatusUnprocessableEntity)
+		return
+	}
+	var input struct {
+		Quantization string `json:"quantization"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&input)
+	quant := strings.ToLower(strings.TrimSpace(input.Quantization))
+	if quant == "" {
+		quant = "q4_k_m"
+	}
+	now := time.Now().UTC()
+	job := model.ConversionJob{ID: fmt.Sprintf("convert-%d", now.UnixNano()), ModelID: modelID, Status: "queued", Target: "gguf", Quantization: quant, CreatedAt: now, UpdatedAt: now}
+	if err = s.DB.SaveConversion(r.Context(), job); err != nil {
+		http.Error(w, "创建转换任务失败", http.StatusInternalServerError)
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.ConversionMu.Lock()
+	if s.Conversions == nil {
+		s.Conversions = map[string]context.CancelFunc{}
+	}
+	s.Conversions[job.ID] = cancel
+	s.ConversionMu.Unlock()
+	go s.runModelConversion(ctx, job, m)
+	writeJSON(w, job)
+}
+
+func (s *Server) runModelConversion(ctx context.Context, job model.ConversionJob, m model.Manifest) {
+	defer func() {
+		s.ConversionMu.Lock()
+		delete(s.Conversions, job.ID)
+		s.ConversionMu.Unlock()
+	}()
+	job.Status = "running"
+	_ = s.DB.SaveConversion(context.Background(), job)
+	runtimePath := s.DB.Setting(context.Background(), "runtime.llama_cpp.path", os.Getenv("MODELDOCK_LLAMA_CPP_PATH"))
+	pythonPath := s.DB.Setting(context.Background(), "runtime.python.path", "")
+	result, err := convert.ConvertSafeTensors(ctx, m.LocalPath, runtimePath, pythonPath, job.Quantization)
+	if err != nil {
+		job.Status, job.Error = "failed", err.Error()
+		_ = s.DB.SaveConversion(context.Background(), job)
+		return
+	}
+	info, err := os.Stat(result.Path)
+	if err != nil {
+		job.Status, job.Error = "failed", "转换完成但找不到输出 GGUF 文件"
+		_ = s.DB.SaveConversion(context.Background(), job)
+		return
+	}
+	converted := model.Manifest{
+		ID: modelIDForConversion(m.ID, result.Quant), Name: m.Name + " · " + result.Quant,
+		Alias: m.Alias, Parameters: m.Parameters, Quant: result.Quant, Source: "local", Format: "gguf",
+		Task: []string{"文本"}, Runtimes: []string{"llama.cpp", "ollama"},
+		Files: []model.File{{Path: result.Path, Size: info.Size()}}, LocalPath: filepath.Dir(result.Path),
+		Available: true, SizeBytes: info.Size(), Managed: true, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	if err = s.DB.SaveModel(context.Background(), converted); err != nil {
+		job.Status, job.Error = "failed", "GGUF 已生成，但写入模型索引失败："+err.Error()
+		_ = s.DB.SaveConversion(context.Background(), job)
+		return
+	}
+	job.Status, job.OutputModelID, job.OutputPath = "completed", converted.ID, result.Path
+	_ = s.DB.SaveConversion(context.Background(), job)
+}
+
+func modelIDForConversion(sourceID, quant string) string {
+	return sourceID + "-converted-gguf-" + strings.ToLower(strings.ReplaceAll(quant, " ", "-"))
+}
+
+func modelLooksLikeImageOrVideo(m model.Manifest) bool {
+	text := strings.ToLower(m.Name + " " + m.ID + " " + strings.Join(m.Task, " "))
+	for _, marker := range []string{"diffusion", "flux", "sdxl", "qwen-image", "image", "video", "wan2", "text-to-image", "text-to-video"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func deleteManagedPath(s *Server, path string) error {

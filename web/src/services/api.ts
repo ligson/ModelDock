@@ -1,4 +1,4 @@
-import type { AppUpdateRelease, CatalogItem, Host, ModelManifest, OllamaStatus, ProxyConfig, Recommendation, RuntimeDirectory, RuntimeEngine, RuntimeEngines, RuntimePlan, StorageRoot, Task, TaskEvent } from '../types/api'
+import type { AppUpdateRelease, CatalogItem, ConversionJob, Host, ModelManifest, OllamaStatus, ProxyConfig, Recommendation, RuntimeDirectory, RuntimeEngine, RuntimeEngines, RuntimePlan, StorageRoot, Task, TaskEvent } from '../types/api'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
@@ -71,4 +71,6 @@ export const api = {
   migrate: (from: string, to: string) => request<{ models: number }>('/api/storage/migrate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to }) }),
   deleteModel: (id: string, deleteFiles: boolean) => request(`/api/models/${encodeURIComponent(id)}${deleteFiles ? '?deleteFiles=true' : ''}`, { method: 'DELETE' }),
   setModelAlias: (id: string, alias: string) => request<ModelManifest>(`/api/models/${encodeURIComponent(id)}/alias`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ alias }) }),
+  convertModel: (id: string, quantization = 'q4_k_m') => request<ConversionJob>(`/api/models/${encodeURIComponent(id)}/convert`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ quantization }) }),
+  conversion: (id: string) => request<ConversionJob>(`/api/models/conversions/${encodeURIComponent(id)}`),
 }

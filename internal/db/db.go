@@ -63,6 +63,15 @@ func migrate(d *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	_, err = d.Exec(`CREATE TABLE IF NOT EXISTS model_conversions (
+		id TEXT PRIMARY KEY, model_id TEXT NOT NULL, status TEXT NOT NULL, target TEXT NOT NULL,
+		quantization TEXT NOT NULL DEFAULT '', output_model_id TEXT NOT NULL DEFAULT '',
+		output_path TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+	); CREATE INDEX IF NOT EXISTS idx_model_conversions_model ON model_conversions(model_id, updated_at)`)
+	if err != nil {
+		return err
+	}
 	_, err = d.Exec(`CREATE TABLE IF NOT EXISTS llama_token_samples (id INTEGER PRIMARY KEY AUTOINCREMENT, sampled_at TEXT NOT NULL, prompt_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, predicted_tokens INTEGER NOT NULL DEFAULT 0, generation_seconds REAL NOT NULL DEFAULT 0, processing_requests INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS idx_llama_token_samples_time ON llama_token_samples(sampled_at); CREATE TABLE IF NOT EXISTS llama_token_totals (id INTEGER PRIMARY KEY CHECK(id=1), prompt_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, predicted_tokens INTEGER NOT NULL DEFAULT 0, generation_seconds REAL NOT NULL DEFAULT 0, today TEXT NOT NULL DEFAULT '', today_prompt_tokens INTEGER NOT NULL DEFAULT 0, today_cached_tokens INTEGER NOT NULL DEFAULT 0, today_predicted_tokens INTEGER NOT NULL DEFAULT 0, last_prompt_tokens INTEGER NOT NULL DEFAULT 0, last_cached_tokens INTEGER NOT NULL DEFAULT 0, last_predicted_tokens INTEGER NOT NULL DEFAULT 0, last_generation_seconds REAL NOT NULL DEFAULT 0, processing_requests INTEGER NOT NULL DEFAULT 0)`)
 	if err != nil {
 		return err
@@ -88,6 +97,56 @@ func migrate(d *sql.DB) error {
 	}
 	_, _ = d.Exec(`UPDATE api_call_logs SET total_tokens=input_tokens+output_tokens, tokens_per_second=CASE WHEN latency_ms>0 THEN output_tokens*1000.0/latency_ms ELSE 0 END WHERE total_tokens=0`)
 	return nil
+}
+
+func (d *DB) SaveConversion(ctx context.Context, job model.ConversionJob) error {
+	if job.CreatedAt.IsZero() {
+		job.CreatedAt = time.Now().UTC()
+	}
+	job.UpdatedAt = time.Now().UTC()
+	_, err := d.SQL.ExecContext(ctx, `INSERT INTO model_conversions(id,model_id,status,target,quantization,output_model_id,output_path,error,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,quantization=excluded.quantization,output_model_id=excluded.output_model_id,output_path=excluded.output_path,error=excluded.error,updated_at=excluded.updated_at`,
+		job.ID, job.ModelID, job.Status, job.Target, job.Quantization, job.OutputModelID, job.OutputPath, job.Error, job.CreatedAt.Format(time.RFC3339Nano), job.UpdatedAt.Format(time.RFC3339Nano))
+	return err
+}
+
+func (d *DB) Conversion(ctx context.Context, id string) (model.ConversionJob, error) {
+	var job model.ConversionJob
+	var created, updated string
+	err := d.SQL.QueryRowContext(ctx, `SELECT id,model_id,status,target,quantization,output_model_id,output_path,error,created_at,updated_at FROM model_conversions WHERE id=?`, id).
+		Scan(&job.ID, &job.ModelID, &job.Status, &job.Target, &job.Quantization, &job.OutputModelID, &job.OutputPath, &job.Error, &created, &updated)
+	if err != nil {
+		return job, err
+	}
+	job.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	job.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+	return job, nil
+}
+
+func (d *DB) Conversions(ctx context.Context, modelID string) ([]model.ConversionJob, error) {
+	query := `SELECT id,model_id,status,target,quantization,output_model_id,output_path,error,created_at,updated_at FROM model_conversions ORDER BY updated_at DESC`
+	args := []any{}
+	if modelID != "" {
+		query = `SELECT id,model_id,status,target,quantization,output_model_id,output_path,error,created_at,updated_at FROM model_conversions WHERE model_id=? ORDER BY updated_at DESC`
+		args = append(args, modelID)
+	}
+	rows, err := d.SQL.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	jobs := make([]model.ConversionJob, 0)
+	for rows.Next() {
+		var job model.ConversionJob
+		var created, updated string
+		if err = rows.Scan(&job.ID, &job.ModelID, &job.Status, &job.Target, &job.Quantization, &job.OutputModelID, &job.OutputPath, &job.Error, &created, &updated); err != nil {
+			return nil, err
+		}
+		job.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+		job.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
 }
 
 type LlamaTokenSample struct {

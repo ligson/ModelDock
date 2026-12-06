@@ -568,6 +568,9 @@ onUnmounted(() => window.clearInterval(activePollTimer));
 .scene-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .scene-editor :deep(.ant-input) { line-height: 1.6; }
 .keyframe-preview { display: block; width: 160px; max-height: 160px; margin-top: 10px; object-fit: cover; border-radius: 8px; border: 1px solid var(--theme-border); }
-.workflow-card :deep(.ant-steps-item-description) { line-height: 1.5; }
+.workflow-card :deep(.ant-steps-item) { min-width: 0; }
+.workflow-card :deep(.ant-steps-item-content) { min-width: 0; }
+.workflow-card :deep(.ant-steps-item-title), .workflow-card :deep(.ant-steps-item-description) { overflow-wrap: anywhere; white-space: normal; line-height: 1.5; }
+.workflow-card :deep(.ant-steps-item-description) { max-width: 100%; }
 .workflow-card :deep(.ant-alert-description) { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

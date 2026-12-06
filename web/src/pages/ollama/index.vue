@@ -35,3 +35,13 @@ async function save() { loading.value = true; try { status.value = await api.sav
 async function importModel(name: string) { try { await api.importOllama(name); message.success(`${name} 已加入模型交互`) } catch (error) { message.error(error instanceof Error ? error.message : '纳入模型失败') } }
 onMounted(load)
 </script>
+<style scoped>
+.ollama-page { max-width: 1180px; }
+.ollama-card + .ollama-card { margin-top: 18px; }
+.ollama-page :deep(.ant-list-item) { gap: 18px; padding: 16px 18px; }
+.ollama-page :deep(.ant-list-item-meta) { min-width: 0; flex: 1; }
+.ollama-page :deep(.ant-list-item-meta-title), .ollama-page :deep(.ant-list-item-meta-description) { overflow-wrap: anywhere; }
+.ollama-page :deep(.ant-list-item > .ant-btn) { flex: none; margin-left: 8px; }
+.ollama-page :deep(.ant-input-group-addon) { color: var(--theme-text); background: color-mix(in srgb,var(--theme-bg) 65%,var(--theme-surface)); border-color: var(--theme-border); }
+.ollama-page :deep(.ant-space) { row-gap: 12px; }
+</style>

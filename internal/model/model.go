@@ -45,3 +45,19 @@ type Task struct {
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
+
+// ConversionJob records a SafeTensors to GGUF conversion. The source model
+// remains available so a failed conversion never destroys the downloaded
+// weights.
+type ConversionJob struct {
+	ID            string    `json:"id"`
+	ModelID       string    `json:"modelId"`
+	Status        string    `json:"status"`
+	Target        string    `json:"target"`
+	Quantization  string    `json:"quantization,omitempty"`
+	OutputModelID string    `json:"outputModelId,omitempty"`
+	OutputPath    string    `json:"outputPath,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+}

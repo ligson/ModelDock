@@ -143,6 +143,9 @@ func main() {
 	if err := server.RestoreGenerationJobs(context.Background()); err != nil {
 		fatalf("restore generation jobs: %v", err)
 	}
+	if err := server.RestoreConversions(context.Background()); err != nil {
+		fatalf("restore model conversions: %v", err)
+	}
 
 	httpServer := &http.Server{Addr: addr, Handler: server.Handler()}
 	go func() {
