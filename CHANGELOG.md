@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.2 - 2026-12-06
+
+### Changes
+
+- 修复 GitHub Actions macOS runner 配置，使用当前支持的 macOS 15 arm64 和 Intel 构建节点，并增强发版脚本的 npm 路径兼容性。
+
+
 ## v0.1.1 - 2026-12-06
 
 ### Changes

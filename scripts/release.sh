@@ -67,9 +67,22 @@ mv "$CHANGELOG_TMP" CHANGELOG.md
 echo "正在检查 Go 代码和前端构建..."
 go test ./...
 if [[ -f web/package.json ]]; then
-  npm install --prefix web
-  npm run typecheck --prefix web
-  npm run build --prefix web
+  NPM_BIN="${NPM_BIN:-npm}"
+  if ! "$NPM_BIN" --version >/dev/null 2>&1; then
+    for candidate in /opt/homebrew/bin/npm /usr/local/bin/npm; do
+      if [[ -x "$candidate" ]] && "$candidate" --version >/dev/null 2>&1; then
+        NPM_BIN="$candidate"
+        break
+      fi
+    done
+  fi
+  if ! "$NPM_BIN" --version >/dev/null 2>&1; then
+    echo "找不到可用的 npm，请安装 Node.js 或通过 NPM_BIN 指定 npm 路径。" >&2
+    exit 1
+  fi
+  "$NPM_BIN" install --prefix web
+  "$NPM_BIN" run typecheck --prefix web
+  "$NPM_BIN" run build --prefix web
 fi
 
 git add -A
