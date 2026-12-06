@@ -92,18 +92,18 @@ jobs:
         run: |
           VERSION="${VERSION#v}"
           mkdir -p dist
-          PACKAGE_DIR="dist/modeldock-desktop-${VERSION}-darwin-${{ matrix.arch }}"
-          mkdir -p "$PACKAGE_DIR"
+          BINARY_DIR="dist/macos-${{ matrix.arch }}"
+          mkdir -p "$BINARY_DIR"
           CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/modeldock/modeldock/internal/version.Value=${VERSION}" \
-            -o "$PACKAGE_DIR/modeldock" ./cmd/modeldock
+            -o "$BINARY_DIR/modeldock" ./cmd/modeldock
           go build -trimpath -tags 'wails production' -ldflags "-s -w -X github.com/modeldock/modeldock/internal/version.Value=${VERSION}" \
-            -o "$PACKAGE_DIR/modeldock-desktop" ./cmd/modeldock-desktop
-          tar -czf "dist/modeldock-desktop-${VERSION}-darwin-${{ matrix.arch }}.tar.gz" \
-            -C dist "modeldock-desktop-${VERSION}-darwin-${{ matrix.arch }}"
+            -o "$BINARY_DIR/modeldock-desktop" ./cmd/modeldock-desktop
+          chmod +x scripts/package-macos.sh
+          scripts/package-macos.sh "$VERSION" "${{ matrix.arch }}" "$BINARY_DIR" dist
       - uses: actions/upload-artifact@v5
         with:
           name: desktop-darwin-${{ matrix.arch }}
-          path: dist/modeldock-desktop-*.tar.gz
+          path: dist/modeldock-desktop-*.dmg
 
   build-windows-desktop:
     name: Build Windows desktop
@@ -130,8 +130,8 @@ jobs:
           $packageDir = "dist/modeldock-desktop-$version-windows-amd64"
           New-Item -ItemType Directory -Force $packageDir | Out-Null
           $ldflags = "-s -w -X github.com/modeldock/modeldock/internal/version.Value=$version"
-          go build -trimpath -ldflags $ldflags -o "$packageDir/modeldock.exe" ./cmd/modeldock
-          go build -trimpath -tags "wails production" -ldflags $ldflags -o "$packageDir/modeldock-desktop.exe" ./cmd/modeldock-desktop
+          go build -trimpath -ldflags "$ldflags -H=windowsgui" -o "$packageDir/modeldock.exe" ./cmd/modeldock
+          go build -trimpath -tags "wails production" -ldflags "$ldflags -H=windowsgui" -o "$packageDir/modeldock-desktop.exe" ./cmd/modeldock-desktop
           Compress-Archive -Path $packageDir -DestinationPath "dist/modeldock-desktop-$version-windows-amd64.zip"
       - uses: actions/upload-artifact@v5
         with:
@@ -143,6 +143,7 @@ jobs:
     needs: [build-service, build-macos-desktop, build-windows-desktop]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with:
           path: artifacts
@@ -150,8 +151,21 @@ jobs:
       - name: Create checksums
         run: |
           find artifacts -type f -print0 | sort -z | xargs -0 sha256sum > artifacts/checksums-sha256.txt
+      - name: Prepare release notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          awk -v tag="$RELEASE_TAG" '
+            index($0, "## " tag) == 1 { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            printf 'ModelDock %s\n\n请查看完整变更记录。\n' "$RELEASE_TAG" > release-notes.md
+          fi
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-        run: gh release create "$RELEASE_TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --generate-notes --title "ModelDock $RELEASE_TAG"
+        run: gh release create "$RELEASE_TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md --title "ModelDock $RELEASE_TAG"

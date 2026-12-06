@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.1.3 - 2026-12-06
+
+### Changes
+
+- 完善跨平台桌面发布：macOS 生成带图标的 .app/.dmg，Windows 使用 GUI 子系统并嵌入图标；重构 README，并让 GitHub Release 自动展示对应版本的 CHANGELOG 改动。
+
+
+## Unreleased
+
+### Documentation
+
+- 重写 README，补充技术栈徽章、项目能力、架构、快速开始、API、发布和开发说明。
+- macOS 桌面版发布产物改为带 ModelDock 图标的 `.app` 和 `.dmg`，避免用户直接看到命令行可执行文件。
+- Windows 桌面版使用 GUI 子系统构建并嵌入 ModelDock 图标，双击启动时不再弹出命令行窗口。
+- GitHub Release 发布任务会自动读取对应版本的 CHANGELOG 正文作为发布说明，不再只显示自动生成的提交摘要。
+
 ## v0.1.2 - 2026-12-06
 
 ### Changes
