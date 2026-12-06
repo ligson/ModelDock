@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	stdruntime "runtime"
 	"slices"
 	"strconv"
@@ -28,9 +29,11 @@ import (
 	"github.com/modeldock/modeldock/internal/host"
 	localmodels "github.com/modeldock/modeldock/internal/local"
 	"github.com/modeldock/modeldock/internal/model"
+	"github.com/modeldock/modeldock/internal/monitor"
 	"github.com/modeldock/modeldock/internal/recommend"
 	"github.com/modeldock/modeldock/internal/runtime"
 	"github.com/modeldock/modeldock/internal/source"
+	"github.com/modeldock/modeldock/internal/version"
 )
 
 //go:embed static
@@ -163,11 +166,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/search", s.search)
 	mux.HandleFunc("/api/source/manifest", s.manifest)
 	mux.HandleFunc("/api/host", s.host)
+	mux.HandleFunc("/api/monitor", s.monitor)
+	mux.HandleFunc("/api/monitor/hardware", s.monitorHardware)
 	mux.HandleFunc("/api/recommend", s.recommend)
 	mux.HandleFunc("/api/catalog", s.catalog)
 	mux.HandleFunc("/api/storage", s.storage)
 	mux.HandleFunc("/api/storage/roots", s.storageRoots)
 	mux.HandleFunc("/api/storage/migrate", s.storageMigrate)
+	mux.HandleFunc("/api/network/proxy", s.networkProxy)
+	mux.HandleFunc("/api/network/proxy/test", s.networkProxyTest)
+	mux.HandleFunc("/api/network/api", s.networkAPI)
+	mux.HandleFunc("/api/network/api/logs", s.networkAPILogs)
 	mux.HandleFunc("/api/generate", s.generate)
 	mux.HandleFunc("/api/generate/jobs/", s.generationJob)
 	mux.HandleFunc("/api/uploads", s.upload)
@@ -177,6 +186,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/runtime/plan", s.runtimePlan)
 	mux.HandleFunc("/api/runtime", s.runtime)
 	mux.HandleFunc("/api/runtime/engines", s.runtimeEngines)
+	mux.HandleFunc("/api/runtime/llama/start", s.startLlamaRuntime)
+	mux.HandleFunc("/api/runtime/llama/stop", s.stopLlamaRuntime)
+	mux.HandleFunc("/api/runtime/llama/status", s.llamaRuntimeStatus)
+	mux.HandleFunc("/api/runtime/llama/metrics", s.llamaRuntimeMetrics)
+	mux.HandleFunc("/api/runtime/llama/token-summary", s.llamaTokenSummary)
+	mux.HandleFunc("/api/runtime/llama/update", s.updateLlamaRuntime)
 	mux.HandleFunc("/api/runtime/ffmpeg", s.installFFmpeg)
 	mux.HandleFunc("/api/runtime/comfyui", s.comfyUI)
 	mux.HandleFunc("/api/runtime/comfyui/prepare", s.prepareComfyUI)
@@ -193,7 +208,7 @@ func (s *Server) Handler() http.Handler {
 	ui, _ := fs.Sub(staticFiles, "static")
 	fileHandler := http.FileServer(http.FS(ui))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/") {
+		if !strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/v1/") {
 			fileHandler.ServeHTTP(w, r)
 			return
 		}
@@ -219,6 +234,411 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(status)
 		_, _ = w.Write(capture.body.Bytes())
 	})
+}
+
+func (s *Server) openAIRequestAllowed(r *http.Request) bool {
+	if strings.ToLower(s.DB.Setting(r.Context(), "api.openai.enabled", "false")) != "true" {
+		return true
+	}
+	key := s.DB.Setting(r.Context(), "api.openai.key", "")
+	value := strings.TrimSpace(r.Header.Get("Authorization"))
+	return key != "" && value == "Bearer "+key
+}
+
+func (s *Server) networkAPI(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if r.Method == http.MethodGet {
+		writeJSON(w, map[string]any{"enabled": strings.ToLower(s.DB.Setting(ctx, "api.openai.enabled", "false")) == "true", "keyConfigured": s.DB.Setting(ctx, "api.openai.key", "") != ""})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var input struct {
+		Enabled bool   `json:"enabled"`
+		Key     string `json:"key"`
+	}
+	if json.NewDecoder(r.Body).Decode(&input) != nil {
+		http.Error(w, "API 设置格式不正确", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(input.Key) == "" && input.Enabled && s.DB.Setting(ctx, "api.openai.key", "") == "" {
+		http.Error(w, "开启 API Key 前请填写密钥", http.StatusBadRequest)
+		return
+	}
+	if input.Key != "" {
+		if err := s.DB.SetSetting(ctx, "api.openai.key", strings.TrimSpace(input.Key)); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+	}
+	if err := s.DB.SetSetting(ctx, "api.openai.enabled", strconv.FormatBool(input.Enabled)); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	_ = os.Setenv("MODELDOCK_LLAMA_API_KEY", s.DB.Setting(ctx, "api.openai.key", ""))
+	writeJSON(w, map[string]any{"enabled": input.Enabled, "keyConfigured": strings.TrimSpace(input.Key) != "" || s.DB.Setting(ctx, "api.openai.key", "") != ""})
+}
+
+func (s *Server) networkAPILogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	logs, err := s.DB.APICallLogs(r.Context(), 100)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	writeJSON(w, logs)
+}
+
+type openAIModel struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"displayName,omitempty"`
+	Object      string `json:"object"`
+	Created     int64  `json:"created"`
+	OwnedBy     string `json:"owned_by"`
+}
+
+func (s *Server) openAIModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	models, err := s.DB.Models(r.Context())
+	if err != nil {
+		s.writeOpenAIError(w, http.StatusInternalServerError, "读取本地模型失败")
+		return
+	}
+	created := time.Now().Unix()
+	data := make([]openAIModel, 0, len(models))
+	for _, model := range models {
+		if !model.Managed || !model.Available || !openAIChatCapable(model) {
+			continue
+		}
+		data = append(data, openAIModel{ID: model.ID, DisplayName: firstNonEmpty(model.Alias, model.Name), Object: "model", Created: created, OwnedBy: "modeldock"})
+	}
+	writeOpenAIJSON(w, map[string]any{"object": "list", "data": data})
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func openAIChatCapable(model model.Manifest) bool {
+	format := strings.ToLower(model.Format)
+	name := strings.ToLower(model.ID + " " + model.Name + " " + strings.Join(model.Task, " "))
+	if format != "gguf" && format != "ollama" {
+		return false
+	}
+	for _, marker := range []string{"qwen-image", "qwen_image", "text-to-image", "image-generation", "image-editing", "diffusion", "flux", "sdxl", "wan2", "vae", "video"} {
+		if strings.Contains(name, marker) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) openAIChatCompletions(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	logStatus, logErr := http.StatusOK, ""
+	var logModel string
+	var inputTokens, outputTokens int
+	defer func() {
+		_ = s.DB.AddAPICallLog(context.Background(), db.APICallLog{Endpoint: "/v1/chat/completions", Model: logModel, Status: logStatus, LatencyMS: time.Since(started).Milliseconds(), InputTokens: inputTokens, OutputTokens: outputTokens, Error: logErr})
+	}()
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var input struct {
+		Model       string          `json:"model"`
+		Messages    json.RawMessage `json:"messages"`
+		Input       json.RawMessage `json:"input"`
+		Prompt      string          `json:"prompt"`
+		Tools       json.RawMessage `json:"tools"`
+		Temperature *float64        `json:"temperature"`
+		MaxTokens   int             `json:"max_tokens"`
+		Stream      bool            `json:"stream"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		logStatus, logErr = http.StatusBadRequest, "model 和 messages 为必填项"
+		s.writeOpenAIError(w, http.StatusBadRequest, "model 和 messages 为必填项")
+		return
+	}
+	messages := openAIInputMessages(input.Messages)
+	if len(messages) == 0 {
+		messages = openAIInputMessages(input.Input)
+	}
+	if len(messages) == 0 && strings.TrimSpace(input.Prompt) != "" {
+		messages = []runtime.Message{{Role: "user", Content: input.Prompt}}
+	}
+	if strings.TrimSpace(input.Model) == "" {
+		input.Model = s.defaultOpenAIModel(r.Context())
+	}
+	if strings.TrimSpace(input.Model) == "" || len(messages) == 0 {
+		logStatus, logErr = http.StatusBadRequest, "没有识别到模型或消息内容"
+		s.writeOpenAIError(w, http.StatusBadRequest, "没有识别到模型或消息内容，请检查客户端的模型配置")
+		return
+	}
+	logModel = input.Model
+	manifest, err := s.DB.Model(r.Context(), input.Model)
+	if err != nil || !manifest.Managed || !manifest.Available {
+		logStatus, logErr = http.StatusNotFound, "模型不存在或尚未纳入管理"
+		s.writeOpenAIError(w, http.StatusNotFound, "模型不存在或尚未纳入管理")
+		return
+	}
+	reg := s.Runtimes
+	if len(reg.Adapters()) == 0 {
+		reg = runtime.NewRegistry()
+	}
+	plan := reg.Plan(r.Context(), manifest, s.detectHost(r.Context()))
+	if plan.Status != runtime.Ready {
+		logStatus, logErr = http.StatusServiceUnavailable, plan.Reason
+		s.writeOpenAIError(w, http.StatusServiceUnavailable, plan.Reason)
+		return
+	}
+	ctx := r.Context()
+	var answer string
+	if manifest.Source == "ollama" || manifest.Format == "ollama" || plan.Adapter == "ollama" {
+		payload, _ := json.Marshal(map[string]any{"model": manifest.Name, "messages": messages, "stream": false})
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, s.ollamaURL(ctx)+"/api/chat", bytes.NewReader(payload))
+		if reqErr != nil {
+			logStatus, logErr = http.StatusBadRequest, reqErr.Error()
+			s.writeOpenAIError(w, http.StatusBadRequest, reqErr.Error())
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, reqErr := (&http.Client{Timeout: 0}).Do(req)
+		if reqErr != nil {
+			logStatus, logErr = http.StatusBadGateway, reqErr.Error()
+			s.writeOpenAIError(w, http.StatusBadGateway, "Ollama 请求失败："+reqErr.Error())
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			logStatus, logErr = http.StatusBadGateway, "Ollama 返回 "+resp.Status
+			s.writeOpenAIError(w, http.StatusBadGateway, "Ollama 返回 "+resp.Status)
+			return
+		}
+		var result struct {
+			Message runtime.Message `json:"message"`
+		}
+		if err = json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			logStatus, logErr = http.StatusBadGateway, "解析 Ollama 响应失败"
+			s.writeOpenAIError(w, http.StatusBadGateway, "解析 Ollama 响应失败")
+			return
+		}
+		answer = result.Message.Content
+	} else {
+		answer, err = reg.GenerateInput(ctx, manifest, runtime.Input{Messages: messages, Tools: input.Tools})
+		if err != nil {
+			logStatus, logErr = http.StatusBadGateway, err.Error()
+			s.writeOpenAIError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+	for _, msg := range messages {
+		inputTokens += estimateTokens(msg.Content)
+	}
+	outputTokens = estimateTokens(answer)
+	toolCalls := parseModelToolCalls(answer)
+	message := map[string]any{"role": "assistant", "content": answer}
+	finishReason := "stop"
+	if len(toolCalls) > 0 {
+		message["content"] = nil
+		message["tool_calls"] = toolCalls
+		finishReason = "tool_calls"
+	}
+	response := map[string]any{
+		"id":      fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano()),
+		"object":  "chat.completion",
+		"created": time.Now().Unix(),
+		"model":   manifest.ID,
+		"choices": []map[string]any{{"index": 0, "message": message, "finish_reason": finishReason}},
+	}
+	if input.Stream {
+		writeOpenAIStream(w, response, answer)
+		return
+	}
+	writeOpenAIJSON(w, response)
+}
+
+func parseModelToolCalls(text string) []map[string]any {
+	callRE := regexp.MustCompile(`(?s)<tool_call>\s*<function=([^>]+)>(.*?)</function>\s*</tool_call>`)
+	parameterRE := regexp.MustCompile(`(?s)<parameter=([^>]+)>(.*?)</parameter>`)
+	matches := callRE.FindAllStringSubmatch(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(matches))
+	for index, match := range matches {
+		args := map[string]string{}
+		for _, parameter := range parameterRE.FindAllStringSubmatch(match[2], -1) {
+			args[strings.TrimSpace(parameter[1])] = strings.TrimSpace(parameter[2])
+		}
+		arguments, _ := json.Marshal(args)
+		out = append(out, map[string]any{"id": fmt.Sprintf("call_modeldock_%d", index+1), "type": "function", "function": map[string]string{"name": strings.TrimSpace(match[1]), "arguments": string(arguments)}})
+	}
+	return out
+}
+
+func writeOpenAIStream(w http.ResponseWriter, response map[string]any, answer string) {
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	delta := map[string]any{"role": "assistant", "content": answer}
+	finishReason := any(nil)
+	if calls := parseModelToolCalls(answer); len(calls) > 0 {
+		delta["content"] = nil
+		delta["tool_calls"] = calls
+		finishReason = "tool_calls"
+	}
+	chunk := map[string]any{"id": response["id"], "object": "chat.completion.chunk", "created": response["created"], "model": response["model"], "choices": []map[string]any{{"index": 0, "delta": delta, "finish_reason": finishReason}}}
+	data, _ := json.Marshal(chunk)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+	finish := map[string]any{"id": response["id"], "object": "chat.completion.chunk", "created": response["created"], "model": response["model"], "choices": []map[string]any{{"index": 0, "delta": map[string]string{}, "finish_reason": firstNonEmptyString(finishReason, "stop")}}}
+	data, _ = json.Marshal(finish)
+	_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+}
+
+func firstNonEmptyString(value any, fallback string) string {
+	if text, ok := value.(string); ok && text != "" {
+		return text
+	}
+	return fallback
+}
+
+func openAIInputMessages(raw json.RawMessage) []runtime.Message {
+	if len(raw) == 0 {
+		return nil
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil && strings.TrimSpace(text) != "" {
+		return []runtime.Message{{Role: "user", Content: text}}
+	}
+	var items []struct {
+		Role       string          `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		ToolCalls  json.RawMessage `json:"tool_calls"`
+		ToolCallID string          `json:"tool_call_id"`
+	}
+	if json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	out := make([]runtime.Message, 0, len(items))
+	for _, item := range items {
+		role := item.Role
+		if role == "" {
+			role = "user"
+		}
+		content := openAIContentText(item.Content)
+		if content == "" && len(item.ToolCalls) > 0 {
+			content = string(item.ToolCalls)
+		}
+		if item.Role == "tool" && item.ToolCallID != "" {
+			content = "tool_call_id=" + item.ToolCallID + "\n" + content
+		}
+		if content != "" {
+			out = append(out, runtime.Message{Role: role, Content: content})
+		}
+	}
+	return out
+}
+
+func openAIContentText(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &parts) != nil {
+		return ""
+	}
+	var out strings.Builder
+	for _, part := range parts {
+		if part.Text != "" {
+			out.WriteString(part.Text)
+		}
+	}
+	return out.String()
+}
+
+func (s *Server) defaultOpenAIModel(ctx context.Context) string {
+	models, err := s.DB.Models(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, item := range models {
+		if item.Managed && item.Available && openAIChatCapable(item) {
+			return item.ID
+		}
+	}
+	return ""
+}
+
+func (s *Server) openAIResponses(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var input struct {
+		Model    string          `json:"model"`
+		Input    json.RawMessage `json:"input"`
+		Messages json.RawMessage `json:"messages"`
+		Tools    json.RawMessage `json:"tools"`
+		Stream   bool            `json:"stream"`
+	}
+	if json.NewDecoder(r.Body).Decode(&input) != nil {
+		s.writeOpenAIError(w, 400, "请求格式不正确")
+		return
+	}
+	messages := openAIInputMessages(input.Messages)
+	if len(messages) == 0 {
+		messages = openAIInputMessages(input.Input)
+	}
+	payload, _ := json.Marshal(map[string]any{"model": input.Model, "messages": messages, "tools": input.Tools, "stream": input.Stream})
+	req := r.Clone(r.Context())
+	req.Body = io.NopCloser(bytes.NewReader(payload))
+	req.ContentLength = int64(len(payload))
+	req.Header.Set("Content-Type", "application/json")
+	s.openAIChatCompletions(w, req)
+}
+
+func estimateTokens(text string) int {
+	n := len([]rune(text))
+	if n == 0 {
+		return 0
+	}
+	value := n / 4
+	if value < 1 {
+		return 1
+	}
+	return value
+}
+
+func (s *Server) writeOpenAIError(w http.ResponseWriter, status int, message string) {
+	writeOpenAIJSONStatus(w, status, map[string]any{"error": map[string]any{"message": message, "type": "modeldock_error", "code": status}})
+}
+
+func writeOpenAIJSON(w http.ResponseWriter, value any) {
+	writeOpenAIJSONStatus(w, http.StatusOK, value)
+}
+
+func writeOpenAIJSONStatus(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
 }
 
 // comfyUI downloads the upstream ComfyUI source into a ModelDock-managed
@@ -629,7 +1049,7 @@ func installComfySource(ctx context.Context, target string, update bool) error {
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := source.NewHTTPClient(2 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载 ComfyUI 失败：%w", err)
@@ -723,7 +1143,7 @@ func installComfyGGUFNode(ctx context.Context, root string) error {
 	if _, err := os.Stat(filepath.Join(target, "nodes.py")); err == nil {
 		return nil
 	}
-	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(func() *http.Request {
+	resp, err := source.NewHTTPClient(2 * time.Minute).Do(func() *http.Request {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://codeload.github.com/city96/ComfyUI-GGUF/zip/refs/heads/main", nil)
 		return req
 	}())
@@ -823,7 +1243,7 @@ func writeJSONStatus(w http.ResponseWriter, status int, response APIResponse) {
 	_ = json.NewEncoder(w).Encode(response)
 }
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]string{"status": "ok", "service": "modeldock"})
+	writeJSON(w, map[string]string{"status": "ok", "service": "modeldock", "version": version.Value, "tag": version.Tag()})
 }
 
 func (s *Server) ollamaURL(ctx context.Context) string {
@@ -913,6 +1333,31 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) model(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/models/")
+	if r.Method == http.MethodPatch && strings.HasSuffix(id, "/alias") {
+		id = strings.TrimSuffix(id, "/alias")
+		var input struct {
+			Alias string `json:"alias"`
+		}
+		if json.NewDecoder(r.Body).Decode(&input) != nil {
+			http.Error(w, "别名设置格式不正确", 400)
+			return
+		}
+		if len([]rune(strings.TrimSpace(input.Alias))) > 80 {
+			http.Error(w, "模型别名不能超过 80 个字符", 400)
+			return
+		}
+		if err := s.DB.SetModelAlias(r.Context(), id, input.Alias); err != nil {
+			http.Error(w, err.Error(), 404)
+			return
+		}
+		m, err := s.DB.Model(r.Context(), id)
+		if err != nil {
+			http.Error(w, err.Error(), 404)
+			return
+		}
+		writeJSON(w, m)
+		return
+	}
 	if r.Method == http.MethodPost && strings.HasSuffix(id, "/test") {
 		id = strings.TrimSuffix(id, "/test")
 		m, e := s.DB.Model(r.Context(), id)
@@ -1273,11 +1718,75 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	v, e := source.Search(ctx, src, q)
 	if e != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) { http.Error(w, "模型源搜索超时：请检查网络、代理或稍后重试", 504); return }
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			http.Error(w, "模型源搜索超时：请检查网络、代理或稍后重试", 504)
+			return
+		}
 		http.Error(w, fmt.Sprintf("模型源搜索失败（%s）：%v", src, e), 502)
 		return
 	}
 	writeJSON(w, v)
+}
+
+func (s *Server) networkProxy(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	switch r.Method {
+	case http.MethodGet:
+		config := source.ProxyConfigSnapshot()
+		writeJSON(w, map[string]string{"mode": config.Mode, "url": config.URL, "effective": source.EffectiveProxy()})
+		return
+	case http.MethodPost:
+		var input source.ProxyConfig
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			http.Error(w, "代理设置格式不正确", http.StatusBadRequest)
+			return
+		}
+		if err := source.SetProxyConfig(input); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		config := source.ProxyConfigSnapshot()
+		if err := s.DB.SetSetting(ctx, "network.proxy.mode", config.Mode); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := s.DB.SetSetting(ctx, "network.proxy.url", config.URL); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if s.Downloads != nil {
+			s.Downloads.SetClient(source.NewHTTPClient(0))
+		}
+		writeJSON(w, map[string]string{"mode": config.Mode, "url": config.URL, "effective": source.EffectiveProxy()})
+		return
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) networkProxyTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://huggingface.co/api/models?limit=1", nil)
+	if err != nil {
+		http.Error(w, "创建网络测试请求失败", http.StatusInternalServerError)
+		return
+	}
+	resp, err := source.NewHTTPClient(10 * time.Second).Do(req)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("连接模型社区失败：%v", err), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		http.Error(w, fmt.Sprintf("模型社区返回 HTTP %d", resp.StatusCode), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]string{"message": "连接成功", "effective": source.EffectiveProxy()})
 }
 func (s *Server) manifest(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -1380,10 +1889,53 @@ func (s *Server) detectHost(ctx context.Context) host.Capability {
 	if path := strings.TrimSpace(s.DB.Setting(ctx, "runtime.comfyui.path", "")); path != "" {
 		_ = os.Setenv("MODELDOCK_COMFYUI_PATH", path)
 	}
-	return host.Detect(ctx)
+	capability := host.Detect(ctx)
+	// launchctl and desktop app environments may not inherit the user's PATH.
+	// The configured Ollama HTTP endpoint is the authoritative runtime check.
+	ollamaURL := s.ollamaURL(ctx)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, ollamaURL+"/api/tags", nil)
+	if err == nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+		request = request.WithContext(probeCtx)
+		response, requestErr := (&http.Client{Timeout: 1200 * time.Millisecond}).Do(request)
+		cancel()
+		if requestErr == nil {
+			response.Body.Close()
+			if response.StatusCode/100 == 2 {
+				found := false
+				for index := range capability.Runtimes {
+					if capability.Runtimes[index].Name == "ollama" {
+						capability.Runtimes[index].Installed = true
+						capability.Runtimes[index].Path = ollamaURL
+						found = true
+					}
+				}
+				if !found {
+					capability.Runtimes = append(capability.Runtimes, host.Runtime{Name: "ollama", Installed: true, Path: ollamaURL})
+				}
+			}
+		}
+	}
+	return capability
 }
 func (s *Server) host(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.detectHost(r.Context()))
+}
+
+func (s *Server) monitor(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, monitor.SampleNow(r.Context()))
+}
+
+func (s *Server) monitorHardware(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, monitor.HardwareInfo(r.Context(), s.detectHost(r.Context())))
 }
 func (s *Server) recommend(w http.ResponseWriter, r *http.Request) {
 	ms, e := s.DB.Models(r.Context())
@@ -1660,6 +2212,10 @@ func (s *Server) runGeneration(ctx context.Context, job *GenerationJob, m model.
 		}
 		s.GenerationMu.Unlock()
 		s.persistGeneration(job)
+		return
+	}
+	if strings.TrimSpace(answer) == "" {
+		s.failGeneration(job, errors.New("模型没有返回可显示的正文。可能只生成了思考内容，请关闭思考模式或提高输出上限后重试"))
 		return
 	}
 	if input.Options.Modality == "video" && isArtifactPath(answer) {
@@ -2084,17 +2640,168 @@ func (s *Server) runtime(w http.ResponseWriter, r *http.Request) {
 }
 
 type runtimeEngine struct {
-	Name       string `json:"name"`
-	Installed  bool   `json:"installed"`
-	Path       string `json:"path,omitempty"`
-	Version    string `json:"version,omitempty"`
-	Mode       string `json:"mode"`
-	APIPort    int    `json:"apiPort"`
-	Source     string `json:"source"`
-	Managed    bool   `json:"managed,omitempty"`
-	Healthy    bool   `json:"healthy,omitempty"`
-	AutoUpdate bool   `json:"autoUpdate,omitempty"`
-	Detail     string `json:"detail,omitempty"`
+	Name                 string `json:"name"`
+	Installed            bool   `json:"installed"`
+	Path                 string `json:"path,omitempty"`
+	Version              string `json:"version,omitempty"`
+	Mode                 string `json:"mode"`
+	APIPort              int    `json:"apiPort"`
+	Source               string `json:"source"`
+	Managed              bool   `json:"managed,omitempty"`
+	Healthy              bool   `json:"healthy,omitempty"`
+	AutoUpdate           bool   `json:"autoUpdate,omitempty"`
+	Detail               string `json:"detail,omitempty"`
+	ContextSize          int    `json:"contextSize,omitempty"`
+	GPULayers            int    `json:"gpuLayers,omitempty"`
+	FlashAttention       bool   `json:"flashAttention"`
+	MaxTokens            int    `json:"maxTokens,omitempty"`
+	RecommendedContext   int    `json:"recommendedContext,omitempty"`
+	RecommendedGPULayers int    `json:"recommendedGpuLayers,omitempty"`
+	Threads              int    `json:"threads,omitempty"`
+	ThreadsBatch         int    `json:"threadsBatch,omitempty"`
+	BatchSize            int    `json:"batchSize,omitempty"`
+	UBatchSize           int    `json:"ubatchSize,omitempty"`
+	Parallel             int    `json:"parallel,omitempty"`
+	ContinuousBatching   bool   `json:"continuousBatching"`
+	MMap                 bool   `json:"mmap"`
+	MLock                bool   `json:"mlock"`
+	NUMA                 string `json:"numa,omitempty"`
+	RoPEScaling          string `json:"ropeScaling,omitempty"`
+	RoPEScale            string `json:"ropeScale,omitempty"`
+	RopeFreqBase         string `json:"ropeFreqBase,omitempty"`
+	RopeFreqScale        string `json:"ropeFreqScale,omitempty"`
+	CacheTypeK           string `json:"cacheTypeK,omitempty"`
+	CacheTypeV           string `json:"cacheTypeV,omitempty"`
+	Seed                 string `json:"seed,omitempty"`
+	ThreadsHTTP          int    `json:"threadsHttp,omitempty"`
+	Keep                 int    `json:"keep,omitempty"`
+	NoKVOffload          bool   `json:"noKvOffload"`
+	SplitMode            string `json:"splitMode,omitempty"`
+	TensorSplit          string `json:"tensorSplit,omitempty"`
+	MainGPU              int    `json:"mainGpu,omitempty"`
+}
+
+func (s *Server) startLlamaRuntime(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var input struct {
+		ModelID string `json:"modelId"`
+	}
+	if json.NewDecoder(r.Body).Decode(&input) != nil || strings.TrimSpace(input.ModelID) == "" {
+		http.Error(w, "modelId is required", 400)
+		return
+	}
+	m, err := s.DB.Model(r.Context(), input.ModelID)
+	if err != nil {
+		http.Error(w, "模型不存在", 404)
+		return
+	}
+	if !m.Managed || !m.Available || strings.ToLower(m.Format) != "gguf" {
+		http.Error(w, "请选择已纳入管理且可用的 GGUF 模型", 400)
+		return
+	}
+	ctxSize := settingInt(s.DB, r.Context(), "runtime.llama_cpp.context_size", 4096)
+	applyLlamaEnvironment(s.DB, r.Context())
+	_ = os.Setenv("MODELDOCK_LLAMA_CTX_SIZE", strconv.Itoa(ctxSize))
+	_ = os.Setenv("MODELDOCK_LLAMA_CPP_PORT", s.DB.Setting(r.Context(), "runtime.llama_cpp.api_port", "8686"))
+	_ = os.Setenv("MODELDOCK_LLAMA_API_KEY", s.DB.Setting(r.Context(), "api.openai.key", ""))
+	baseURL, err := runtime.StartLlamaServer(r.Context(), m)
+	if err != nil {
+		http.Error(w, err.Error(), 502)
+		return
+	}
+	writeJSON(w, map[string]any{"modelId": m.ID, "modelName": firstNonEmpty(m.Alias, m.Name), "baseURL": baseURL, "openAIBaseURL": baseURL + "/v1"})
+}
+
+func (s *Server) stopLlamaRuntime(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	runtime.StopLlamaServer()
+	writeJSON(w, map[string]string{"status": "stopped"})
+}
+
+func (s *Server) llamaRuntimeStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	baseURL, running, log, modelID := runtime.LlamaServerStatus()
+	openAIBaseURL := ""
+	if running && baseURL != "" {
+		openAIBaseURL = baseURL + "/v1"
+	}
+	writeJSON(w, map[string]any{"running": running, "baseURL": baseURL, "openAIBaseURL": openAIBaseURL, "log": log, "modelId": modelID})
+}
+
+func (s *Server) llamaRuntimeMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	raw, err := runtime.LlamaServerMetrics(r.Context())
+	if err != nil {
+		http.Error(w, "原生模型服务尚未运行", http.StatusServiceUnavailable)
+		return
+	}
+	metrics := make(map[string]float64)
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.Fields(line)
+		if len(parts) < 2 {
+			continue
+		}
+		name := parts[0]
+		if index := strings.IndexByte(name, '{'); index >= 0 {
+			name = name[:index]
+		}
+		value, parseErr := strconv.ParseFloat(parts[len(parts)-1], 64)
+		if parseErr == nil {
+			metrics[name] += value
+		}
+	}
+	_ = s.DB.AddLlamaTokenSample(r.Context(), db.LlamaTokenSample{SampledAt: time.Now().UTC(), PromptTokens: int64(metrics["llamacpp:prompt_tokens_total"]), CachedTokens: int64(metrics["llamacpp:prompt_tokens_cached_total"]), PredictedTokens: int64(metrics["llamacpp:tokens_predicted_total"]), GenerationSeconds: metrics["llamacpp:tokens_predicted_seconds_total"], ProcessingRequests: int64(metrics["llamacpp:requests_processing"])})
+	writeJSON(w, metrics)
+}
+
+func (s *Server) llamaTokenSummary(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	summary, err := s.DB.LlamaTokenSummary(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	writeJSON(w, summary)
+}
+
+func (s *Server) updateLlamaRuntime(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	runtime.StopLlamaServer()
+	result, err := runtime.UpdateLlamaServer(ctx)
+	if err != nil {
+		http.Error(w, "llama.cpp 更新失败："+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if err := s.DB.SetSetting(ctx, "runtime.llama_cpp.path", result.Path); err != nil {
+		http.Error(w, "llama.cpp 已下载，但保存运行时路径失败", http.StatusInternalServerError)
+		return
+	}
+	_ = os.Setenv("MODELDOCK_LLAMA_CPP_PATH", result.Path)
+	writeJSON(w, map[string]any{"message": "llama.cpp 已从官方 GitHub Release 更新", "tag": result.Tag, "asset": result.Asset, "path": result.Path})
 }
 
 func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
@@ -2120,6 +2827,32 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 			ComfyMode       string `json:"comfyMode"`
 			ComfyPort       int    `json:"comfyPort"`
 			ComfyAutoUpdate bool   `json:"comfyAutoUpdate"`
+			ContextSize     int    `json:"contextSize"`
+			GPULayers       int    `json:"gpuLayers"`
+			FlashAttention  bool   `json:"flashAttention"`
+			MaxTokens       int    `json:"maxTokens"`
+			Threads         int    `json:"threads"`
+			ThreadsBatch    int    `json:"threadsBatch"`
+			BatchSize       int    `json:"batchSize"`
+			UBatchSize      int    `json:"ubatchSize"`
+			Parallel        int    `json:"parallel"`
+			ContinuousBatch bool   `json:"continuousBatching"`
+			MMap            *bool  `json:"mmap"`
+			MLock           bool   `json:"mlock"`
+			NUMA            string `json:"numa"`
+			RoPEScaling     string `json:"ropeScaling"`
+			RoPEScale       string `json:"ropeScale"`
+			RopeFreqBase    string `json:"ropeFreqBase"`
+			RopeFreqScale   string `json:"ropeFreqScale"`
+			CacheTypeK      string `json:"cacheTypeK"`
+			CacheTypeV      string `json:"cacheTypeV"`
+			Seed            string `json:"seed"`
+			ThreadsHTTP     int    `json:"threadsHttp"`
+			Keep            int    `json:"keep"`
+			NoKVOffload     bool   `json:"noKvOffload"`
+			SplitMode       string `json:"splitMode"`
+			TensorSplit     string `json:"tensorSplit"`
+			MainGPU         int    `json:"mainGpu"`
 		}
 		if json.NewDecoder(r.Body).Decode(&in) != nil {
 			http.Error(w, "运行时配置格式无效", http.StatusBadRequest)
@@ -2161,6 +2894,61 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 			port = in.APIPort
 			_ = s.DB.SetSetting(ctx, "runtime.llama_cpp.api_port", fmt.Sprint(port))
 		}
+		if in.ContextSize >= 512 {
+			_ = s.DB.SetSetting(ctx, "runtime.llama_cpp.context_size", strconv.Itoa(in.ContextSize))
+			_ = os.Setenv("MODELDOCK_LLAMA_CTX_SIZE", strconv.Itoa(in.ContextSize))
+		}
+		if in.GPULayers >= 0 {
+			_ = s.DB.SetSetting(ctx, "runtime.llama_cpp.gpu_layers", strconv.Itoa(in.GPULayers))
+			_ = os.Setenv("MODELDOCK_LLAMA_GPU_LAYERS", strconv.Itoa(in.GPULayers))
+		}
+		_ = s.DB.SetSetting(ctx, "runtime.llama_cpp.flash_attention", strconv.FormatBool(in.FlashAttention))
+		_ = os.Setenv("MODELDOCK_LLAMA_FLASH_ATTN", strconv.FormatBool(in.FlashAttention))
+		if in.MaxTokens >= 128 {
+			_ = s.DB.SetSetting(ctx, "runtime.llama_cpp.max_tokens", strconv.Itoa(in.MaxTokens))
+			_ = os.Setenv("MODELDOCK_LLAMA_MAX_TOKENS", strconv.Itoa(in.MaxTokens))
+		}
+		if in.Threads >= 0 {
+			_ = s.DB.SetSetting(ctx, llamaPlatformKey("threads"), strconv.Itoa(in.Threads))
+		}
+		if in.ThreadsBatch >= 0 {
+			_ = s.DB.SetSetting(ctx, llamaPlatformKey("threads_batch"), strconv.Itoa(in.ThreadsBatch))
+		}
+		if in.BatchSize >= 0 {
+			_ = s.DB.SetSetting(ctx, llamaPlatformKey("batch_size"), strconv.Itoa(in.BatchSize))
+		}
+		if in.UBatchSize >= 0 {
+			_ = s.DB.SetSetting(ctx, llamaPlatformKey("ubatch_size"), strconv.Itoa(in.UBatchSize))
+		}
+		if in.Parallel >= 0 {
+			_ = s.DB.SetSetting(ctx, llamaPlatformKey("parallel"), strconv.Itoa(in.Parallel))
+		}
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("continuous_batching"), strconv.FormatBool(in.ContinuousBatch))
+		if in.MMap != nil {
+			_ = s.DB.SetSetting(ctx, llamaPlatformKey("mmap"), strconv.FormatBool(*in.MMap))
+		}
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("mlock"), strconv.FormatBool(in.MLock))
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("numa"), strings.TrimSpace(in.NUMA))
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("rope_scaling"), strings.TrimSpace(in.RoPEScaling))
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("rope_scale"), strings.TrimSpace(in.RoPEScale))
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("rope_freq_base"), strings.TrimSpace(in.RopeFreqBase))
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("rope_freq_scale"), strings.TrimSpace(in.RopeFreqScale))
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("cache_type_k"), strings.TrimSpace(in.CacheTypeK))
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("cache_type_v"), strings.TrimSpace(in.CacheTypeV))
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("seed"), strings.TrimSpace(in.Seed))
+		if in.ThreadsHTTP >= 0 {
+			_ = s.DB.SetSetting(ctx, llamaPlatformKey("threads_http"), strconv.Itoa(in.ThreadsHTTP))
+		}
+		if in.Keep >= 0 {
+			_ = s.DB.SetSetting(ctx, llamaPlatformKey("keep"), strconv.Itoa(in.Keep))
+		}
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("no_kv_offload"), strconv.FormatBool(in.NoKVOffload))
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("split_mode"), strings.TrimSpace(in.SplitMode))
+		_ = s.DB.SetSetting(ctx, llamaPlatformKey("tensor_split"), strings.TrimSpace(in.TensorSplit))
+		if in.MainGPU >= -1 {
+			_ = s.DB.SetSetting(ctx, llamaPlatformKey("main_gpu"), strconv.Itoa(in.MainGPU))
+		}
+		applyLlamaEnvironment(s.DB, ctx)
 		if strings.TrimSpace(in.ComfyPath) != "" {
 			p, err := filepath.Abs(strings.TrimSpace(in.ComfyPath))
 			if err != nil {
@@ -2183,6 +2971,33 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 	}
 	llama := discoverLlamaEngine(path, s.DB.Setting(ctx, "runtime.root", runtime.ConfiguredRoot()))
 	llama.Mode, llama.APIPort = mode, port
+	llama.ContextSize = settingInt(s.DB, ctx, "runtime.llama_cpp.context_size", 4096)
+	llama.GPULayers = settingInt(s.DB, ctx, "runtime.llama_cpp.gpu_layers", 99)
+	llama.FlashAttention = strings.ToLower(s.DB.Setting(ctx, "runtime.llama_cpp.flash_attention", "true")) == "true"
+	llama.MaxTokens = settingInt(s.DB, ctx, "runtime.llama_cpp.max_tokens", 2048)
+	llama.Threads = llamaSettingInt(s.DB, ctx, "threads", 0)
+	llama.ThreadsBatch = llamaSettingInt(s.DB, ctx, "threads_batch", 0)
+	llama.BatchSize = llamaSettingInt(s.DB, ctx, "batch_size", 2048)
+	llama.UBatchSize = llamaSettingInt(s.DB, ctx, "ubatch_size", 512)
+	llama.Parallel = llamaSettingInt(s.DB, ctx, "parallel", -1)
+	llama.ContinuousBatching = llamaSetting(s.DB, ctx, "continuous_batching", "true") == "true"
+	llama.MMap = llamaSetting(s.DB, ctx, "mmap", "true") != "false"
+	llama.MLock = llamaSetting(s.DB, ctx, "mlock", "false") == "true"
+	llama.NUMA = llamaSetting(s.DB, ctx, "numa", "none")
+	llama.RoPEScaling = llamaSetting(s.DB, ctx, "rope_scaling", "none")
+	llama.RoPEScale = llamaSetting(s.DB, ctx, "rope_scale", "")
+	llama.RopeFreqBase = llamaSetting(s.DB, ctx, "rope_freq_base", "")
+	llama.RopeFreqScale = llamaSetting(s.DB, ctx, "rope_freq_scale", "")
+	llama.CacheTypeK = llamaSetting(s.DB, ctx, "cache_type_k", "auto")
+	llama.CacheTypeV = llamaSetting(s.DB, ctx, "cache_type_v", "auto")
+	llama.Seed = llamaSetting(s.DB, ctx, "seed", "")
+	llama.ThreadsHTTP = llamaSettingInt(s.DB, ctx, "threads_http", 0)
+	llama.Keep = llamaSettingInt(s.DB, ctx, "keep", 0)
+	llama.NoKVOffload = llamaSetting(s.DB, ctx, "no_kv_offload", "false") == "true"
+	llama.SplitMode = llamaSetting(s.DB, ctx, "split_mode", "auto")
+	llama.TensorSplit = llamaSetting(s.DB, ctx, "tensor_split", "")
+	llama.MainGPU = llamaSettingInt(s.DB, ctx, "main_gpu", -1)
+	llama.RecommendedContext, llama.RecommendedGPULayers = recommendedLlamaConfig(s.detectHost(ctx))
 	engines := []runtimeEngine{llama}
 	engines = append(engines, discoverFFmpegEngine(s.DB.Setting(ctx, "runtime.ffmpeg.path", "")))
 	engines = append(engines, discoverTTSEngine())
@@ -2207,6 +3022,81 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, map[string]any{"engines": engines})
+}
+
+func settingInt(database *db.DB, ctx context.Context, key string, fallback int) int {
+	value, err := strconv.Atoi(database.Setting(ctx, key, strconv.Itoa(fallback)))
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
+func llamaPlatformKey(key string) string {
+	return "runtime.llama_cpp." + stdruntime.GOOS + "." + key
+}
+
+func llamaSetting(database *db.DB, ctx context.Context, key, fallback string) string {
+	value := strings.TrimSpace(database.Setting(ctx, llamaPlatformKey(key), ""))
+	if value == "" {
+		value = strings.TrimSpace(database.Setting(ctx, "runtime.llama_cpp."+key, fallback))
+	}
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+func llamaSettingInt(database *db.DB, ctx context.Context, key string, fallback int) int {
+	value, err := strconv.Atoi(llamaSetting(database, ctx, key, strconv.Itoa(fallback)))
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
+func applyLlamaEnvironment(database *db.DB, ctx context.Context) {
+	values := map[string]string{
+		"MODELDOCK_LLAMA_THREADS":         llamaSetting(database, ctx, "threads", "0"),
+		"MODELDOCK_LLAMA_THREADS_BATCH":   llamaSetting(database, ctx, "threads_batch", "0"),
+		"MODELDOCK_LLAMA_BATCH_SIZE":      llamaSetting(database, ctx, "batch_size", "2048"),
+		"MODELDOCK_LLAMA_UBATCH_SIZE":     llamaSetting(database, ctx, "ubatch_size", "512"),
+		"MODELDOCK_LLAMA_PARALLEL":        llamaSetting(database, ctx, "parallel", "-1"),
+		"MODELDOCK_LLAMA_CONT_BATCHING":   llamaSetting(database, ctx, "continuous_batching", "true"),
+		"MODELDOCK_LLAMA_MMAP":            llamaSetting(database, ctx, "mmap", "true"),
+		"MODELDOCK_LLAMA_MLOCK":           llamaSetting(database, ctx, "mlock", "false"),
+		"MODELDOCK_LLAMA_NUMA":            llamaSetting(database, ctx, "numa", "none"),
+		"MODELDOCK_LLAMA_ROPE_SCALING":    llamaSetting(database, ctx, "rope_scaling", "none"),
+		"MODELDOCK_LLAMA_ROPE_SCALE":      llamaSetting(database, ctx, "rope_scale", ""),
+		"MODELDOCK_LLAMA_ROPE_FREQ_BASE":  llamaSetting(database, ctx, "rope_freq_base", ""),
+		"MODELDOCK_LLAMA_ROPE_FREQ_SCALE": llamaSetting(database, ctx, "rope_freq_scale", ""),
+		"MODELDOCK_LLAMA_CACHE_TYPE_K":    llamaSetting(database, ctx, "cache_type_k", "auto"),
+		"MODELDOCK_LLAMA_CACHE_TYPE_V":    llamaSetting(database, ctx, "cache_type_v", "auto"),
+		"MODELDOCK_LLAMA_SEED":            llamaSetting(database, ctx, "seed", ""),
+		"MODELDOCK_LLAMA_THREADS_HTTP":    llamaSetting(database, ctx, "threads_http", "0"),
+		"MODELDOCK_LLAMA_KEEP":            llamaSetting(database, ctx, "keep", "0"),
+		"MODELDOCK_LLAMA_NO_KV_OFFLOAD":   llamaSetting(database, ctx, "no_kv_offload", "false"),
+		"MODELDOCK_LLAMA_SPLIT_MODE":      llamaSetting(database, ctx, "split_mode", "auto"),
+		"MODELDOCK_LLAMA_TENSOR_SPLIT":    llamaSetting(database, ctx, "tensor_split", ""),
+		"MODELDOCK_LLAMA_MAIN_GPU":        llamaSetting(database, ctx, "main_gpu", "-1"),
+	}
+	for key, value := range values {
+		_ = os.Setenv(key, value)
+	}
+}
+
+func recommendedLlamaConfig(capability host.Capability) (int, int) {
+	memory := capability.MemoryGB
+	if memory == 0 {
+		return 4096, 99
+	}
+	contextSize := 4096
+	if memory >= 64 {
+		contextSize = 16384
+	} else if memory >= 32 {
+		contextSize = 8192
+	}
+	return contextSize, 99
 }
 
 func discoverTTSEngine() runtimeEngine {

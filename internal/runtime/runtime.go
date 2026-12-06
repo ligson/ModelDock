@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -41,6 +42,7 @@ type Input struct {
 	ImagePath string
 	Options   ImageOptions
 	Messages  []Message
+	Tools     json.RawMessage
 }
 
 type Message struct {
@@ -72,10 +74,26 @@ func NewRegistry() Registry {
 	return Registry{adapters: []Adapter{PureGoAdapter{}, OllamaAdapter{}, LlamaCPPAdapter{}, MLXAdapter{}, ComfyUIAdapter{}}}
 }
 func (r Registry) Plan(ctx context.Context, m model.Manifest, h host.Capability) Plan {
+	var fallback *Plan
 	for _, a := range r.adapters {
 		if a.CanHandle(m) {
-			return a.Detect(ctx, m, h)
+			plan := a.Detect(ctx, m, h)
+			if plan.Status == Ready {
+				return plan
+			}
+			if plan.Status == Unsupported && a.Name() == "pure-go" {
+				if _, err := ggufPath(m); err != nil {
+					return plan
+				}
+			}
+			if plan.Status == NeedsSetup && fallback == nil {
+				copy := plan
+				fallback = &copy
+			}
 		}
+	}
+	if fallback != nil {
+		return *fallback
 	}
 	if strings.EqualFold(m.Format, "safetensors") {
 		return Plan{Adapter: "none", Label: "暂不支持", Status: Unsupported, Reason: "当前 SafeTensors 模型没有匹配的推理适配器。文本模型请使用 GGUF 版本配合 llama.cpp，或接入支持该模型的 Transformers 等文本运行时；安装 ComfyUI 不能解决文本模型运行问题"}
@@ -88,13 +106,34 @@ func (r Registry) Generate(ctx context.Context, m model.Manifest, prompt string)
 func (r Registry) GenerateInput(ctx context.Context, m model.Manifest, input Input) (string, error) {
 	for _, a := range r.adapters {
 		if a.CanHandle(m) {
-			if ia, ok := a.(InputAdapter); ok {
-				return ia.GenerateInput(ctx, m, input)
+			// A model may match the pure Go GGUF adapter by format while using
+			// a tensor type that only llama.cpp can read. Let the next adapter
+			// handle it instead of returning an early unsupported error.
+			if a.Name() == "pure-go" {
+				if plan := pureGoDetect(m); plan.Status == Unsupported {
+					continue
+				}
 			}
-			return a.Generate(ctx, m, input.Prompt)
+			if ia, ok := a.(InputAdapter); ok {
+				result, err := ia.GenerateInput(ctx, m, input)
+				if err != nil && a.Name() == "pure-go" && pureGoFallbackError(err) {
+					continue
+				}
+				return result, err
+			}
+			result, err := a.Generate(ctx, m, input.Prompt)
+			if err != nil && a.Name() == "pure-go" && pureGoFallbackError(err) {
+				continue
+			}
+			return result, err
 		}
 	}
 	return "", fmt.Errorf("no runtime adapter for %s", m.Format)
+}
+
+func pureGoFallbackError(err error) bool {
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "unsupported ggml type") || strings.Contains(text, "unsupported tensor") || strings.Contains(text, "unsupported architecture")
 }
 
 type PureGoAdapter struct{}

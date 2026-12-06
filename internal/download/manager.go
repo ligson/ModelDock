@@ -27,8 +27,15 @@ type Manager struct {
 	Client       *http.Client
 	StallTimeout time.Duration
 	mu           sync.Mutex
+	clientMu     sync.RWMutex
 	jobs         map[string]context.CancelFunc
 	stopStatus   map[string]string
+}
+
+func (m *Manager) SetClient(client *http.Client) {
+	m.clientMu.Lock()
+	m.Client = client
+	m.clientMu.Unlock()
 }
 
 func (m *Manager) SetRoot(root string) { m.mu.Lock(); m.Root = root; m.mu.Unlock() }
@@ -131,6 +138,8 @@ func (m *Manager) RecoverInterruptedTasks(ctx context.Context) error {
 }
 
 func (m *Manager) client() *http.Client {
+	m.clientMu.RLock()
+	defer m.clientMu.RUnlock()
 	if m.Client != nil {
 		return m.Client
 	}

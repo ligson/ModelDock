@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	stdruntime "runtime"
 	"syscall"
 	"time"
 
@@ -16,9 +17,14 @@ import (
 	"github.com/modeldock/modeldock/internal/download"
 	"github.com/modeldock/modeldock/internal/runtime"
 	"github.com/modeldock/modeldock/internal/source"
+	"github.com/modeldock/modeldock/internal/version"
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version" || os.Args[1] == "version") {
+		fmt.Printf("modeldock %s\n", version.Tag())
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] != "serve" {
 		if os.Args[1] == "--help" || os.Args[1] == "-h" {
 			serveFlags("serve").Usage()
@@ -64,6 +70,37 @@ func main() {
 		}
 		if err := os.MkdirAll(root, 0o755); err != nil {
 			fatalf("create configured model root: %v", err)
+		}
+	}
+	proxyMode := store.Setting(context.Background(), "network.proxy.mode", "system")
+	proxyURL := store.Setting(context.Background(), "network.proxy.url", "")
+	if err := source.SetProxyConfig(source.ProxyConfig{Mode: proxyMode, URL: proxyURL}); err != nil {
+		fmt.Printf("warning: invalid saved proxy configuration, using system proxy: %v\n", err)
+		_ = source.SetProxyConfig(source.ProxyConfig{Mode: "system"})
+	}
+	_ = os.Setenv("MODELDOCK_LLAMA_CTX_SIZE", store.Setting(context.Background(), "runtime.llama_cpp.context_size", "4096"))
+	_ = os.Setenv("MODELDOCK_LLAMA_GPU_LAYERS", store.Setting(context.Background(), "runtime.llama_cpp.gpu_layers", "99"))
+	_ = os.Setenv("MODELDOCK_LLAMA_FLASH_ATTN", store.Setting(context.Background(), "runtime.llama_cpp.flash_attention", "true"))
+	_ = os.Setenv("MODELDOCK_LLAMA_MAX_TOKENS", store.Setting(context.Background(), "runtime.llama_cpp.max_tokens", "2048"))
+	_ = os.Setenv("MODELDOCK_LLAMA_CPP_PORT", store.Setting(context.Background(), "runtime.llama_cpp.api_port", "8686"))
+	_ = os.Setenv("MODELDOCK_LLAMA_API_KEY", store.Setting(context.Background(), "api.openai.key", ""))
+	for envKey, setting := range map[string]string{
+		"MODELDOCK_LLAMA_THREADS": "threads", "MODELDOCK_LLAMA_THREADS_BATCH": "threads_batch",
+		"MODELDOCK_LLAMA_BATCH_SIZE": "batch_size", "MODELDOCK_LLAMA_UBATCH_SIZE": "ubatch_size",
+		"MODELDOCK_LLAMA_PARALLEL": "parallel", "MODELDOCK_LLAMA_CONT_BATCHING": "continuous_batching",
+		"MODELDOCK_LLAMA_MMAP": "mmap", "MODELDOCK_LLAMA_MLOCK": "mlock", "MODELDOCK_LLAMA_NUMA": "numa",
+		"MODELDOCK_LLAMA_ROPE_SCALING": "rope_scaling", "MODELDOCK_LLAMA_ROPE_SCALE": "rope_scale",
+		"MODELDOCK_LLAMA_ROPE_FREQ_BASE": "rope_freq_base", "MODELDOCK_LLAMA_ROPE_FREQ_SCALE": "rope_freq_scale",
+		"MODELDOCK_LLAMA_CACHE_TYPE_K": "cache_type_k", "MODELDOCK_LLAMA_CACHE_TYPE_V": "cache_type_v", "MODELDOCK_LLAMA_SEED": "seed",
+		"MODELDOCK_LLAMA_THREADS_HTTP": "threads_http", "MODELDOCK_LLAMA_KEEP": "keep", "MODELDOCK_LLAMA_NO_KV_OFFLOAD": "no_kv_offload",
+		"MODELDOCK_LLAMA_SPLIT_MODE": "split_mode", "MODELDOCK_LLAMA_TENSOR_SPLIT": "tensor_split", "MODELDOCK_LLAMA_MAIN_GPU": "main_gpu",
+	} {
+		value := store.Setting(context.Background(), "runtime.llama_cpp."+stdruntime.GOOS+"."+setting, "")
+		if value == "" {
+			value = store.Setting(context.Background(), "runtime.llama_cpp."+setting, "")
+		}
+		if value != "" {
+			_ = os.Setenv(envKey, value)
 		}
 	}
 

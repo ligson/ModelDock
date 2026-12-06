@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modeldock/modeldock/internal/model"
@@ -20,6 +21,7 @@ type Result struct {
 	Name      string   `json:"name"`
 	Source    string   `json:"source"`
 	Downloads int64    `json:"downloads,omitempty"`
+	Likes     int64    `json:"likes,omitempty"`
 	Tags      []string `json:"tags,omitempty"`
 }
 type Adapter interface {
@@ -32,6 +34,53 @@ type ModelScope struct{ Client *http.Client }
 type Ollama struct {
 	Client  *http.Client
 	BaseURL string
+}
+
+// ProxyConfig controls outbound requests made by source adapters and the
+// download manager. System mode keeps the existing environment/OS discovery.
+type ProxyConfig struct {
+	Mode string `json:"mode"`
+	URL  string `json:"url"`
+}
+
+var proxyState struct {
+	sync.RWMutex
+	config ProxyConfig
+}
+
+func init() { proxyState.config = ProxyConfig{Mode: "system"} }
+
+func SetProxyConfig(config ProxyConfig) error {
+	config.Mode = strings.ToLower(strings.TrimSpace(config.Mode))
+	if config.Mode == "" {
+		config.Mode = "system"
+	}
+	if config.Mode != "system" && config.Mode != "manual" && config.Mode != "direct" {
+		return fmt.Errorf("unsupported proxy mode %q", config.Mode)
+	}
+	config.URL = strings.TrimSpace(config.URL)
+	if config.Mode == "manual" {
+		if config.URL == "" {
+			return fmt.Errorf("manual proxy URL is required")
+		}
+		proxy, err := parseProxyURL(config.URL)
+		if err != nil || proxy.Host == "" {
+			if err == nil {
+				err = fmt.Errorf("proxy host is empty")
+			}
+			return fmt.Errorf("invalid proxy URL: %w", err)
+		}
+	}
+	proxyState.Lock()
+	proxyState.config = config
+	proxyState.Unlock()
+	return nil
+}
+
+func ProxyConfigSnapshot() ProxyConfig {
+	proxyState.RLock()
+	defer proxyState.RUnlock()
+	return proxyState.config
 }
 
 func httpClient(c *http.Client) *http.Client {
@@ -57,11 +106,24 @@ func NewHTTPClient(timeout time.Duration) *http.Client {
 }
 
 func configuredProxy() *url.URL {
+	config := ProxyConfigSnapshot()
+	if config.Mode == "direct" {
+		return nil
+	}
+	if config.Mode == "manual" {
+		proxy, _ := parseProxyURL(config.URL)
+		return proxy
+	}
 	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
 		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
 			if proxy, err := parseProxyURL(value); err == nil {
 				return proxy
 			}
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		if proxy := macOSSystemProxy(); proxy != nil {
+			return proxy
 		}
 	}
 	if runtime.GOOS != "windows" {
@@ -86,6 +148,41 @@ func configuredProxy() *url.URL {
 	}
 	proxy, _ := parseProxyURL(value)
 	return proxy
+}
+
+func macOSSystemProxy() *url.URL {
+	out, err := exec.Command("scutil", "--proxy").Output()
+	if err != nil {
+		return nil
+	}
+	values := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) == 2 {
+			values[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
+		}
+	}
+	for _, prefix := range []string{"HTTP", "HTTPS"} {
+		if values[prefix+"Enable"] != "1" || values[prefix+"Proxy"] == "" || values[prefix+"Port"] == "" {
+			continue
+		}
+		proxy, err := parseProxyURL(values[prefix+"Proxy"] + ":" + values[prefix+"Port"])
+		if err == nil && proxy.Host != "" {
+			return proxy
+		}
+	}
+	return nil
+}
+
+// EffectiveProxy reports the active proxy without exposing credentials.
+func EffectiveProxy() string {
+	proxy := configuredProxy()
+	if proxy == nil {
+		return "直连"
+	}
+	copy := *proxy
+	copy.User = nil
+	return copy.String()
 }
 
 func parseProxyURL(value string) (*url.URL, error) {
@@ -114,6 +211,7 @@ func (h HuggingFace) Search(ctx context.Context, q string) ([]Result, error) {
 	var raw []struct {
 		ID        string   `json:"id"`
 		Downloads int64    `json:"downloads"`
+		Likes     int64    `json:"likes"`
 		Tags      []string `json:"tags"`
 	}
 	if e = json.NewDecoder(resp.Body).Decode(&raw); e != nil {
@@ -121,7 +219,7 @@ func (h HuggingFace) Search(ctx context.Context, q string) ([]Result, error) {
 	}
 	out := make([]Result, 0, len(raw))
 	for _, x := range raw {
-		out = append(out, Result{ID: x.ID, Name: x.ID, Source: "huggingface", Downloads: x.Downloads, Tags: x.Tags})
+		out = append(out, Result{ID: x.ID, Name: x.ID, Source: "huggingface", Downloads: x.Downloads, Likes: x.Likes, Tags: x.Tags})
 	}
 	return out, nil
 }

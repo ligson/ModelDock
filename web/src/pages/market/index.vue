@@ -32,7 +32,12 @@
             <a-select v-model:value="source" style="width:180px" :options="sources" />
             <a-input-search v-model:value="query" placeholder="搜索公开模型" enter-button="搜索" :loading="searching" @search="search" />
           </a-space>
-          <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''" />
+          <a-alert v-if="error" :message="error" type="error" show-icon closable @close="error = ''">
+            <template #description>
+              <span>如果错误中包含 connection reset 或 timeout，请检查网络代理是否可用。</span>
+              <a-button type="link" size="small" @click="openNetworkSettings">打开网络设置</a-button>
+            </template>
+          </a-alert>
           <a-alert v-if="notice" :message="notice" type="info" show-icon />
           <a-row :gutter="16">
             <a-col v-for="item in results" :key="item.id" :xs="24" :md="12" :lg="8">
@@ -43,11 +48,17 @@
                     <a v-if="sourceURL(item.source,item.id)" class="market-detail-link" :href="sourceURL(item.source,item.id)" target="_blank" rel="noreferrer"><LinkOutlined /> 详情</a>
                   </div>
                 </template>
-                <a-space wrap>
+                <a-space wrap class="market-search-tags">
                   <a-typography-text type="secondary">{{ item.source }}</a-typography-text>
                   <a-tag>{{ formatLabel(item) }}</a-tag>
                   <a-tag :color="compatibility(item).color">{{ compatibility(item).status }}</a-tag>
                 </a-space>
+                <div class="market-search-stats">
+                  <span v-if="item.source === 'ollama' && item.downloads">模型大小 {{ sizeLabel(item.downloads) }}</span>
+                  <span v-else-if="item.downloads">下载量 {{ formatDownloads(item.downloads) }}</span>
+                  <span v-if="item.likes">收藏 {{ formatDownloads(item.likes) }}</span>
+                  <span v-if="!item.downloads && !item.likes">暂无公开热度数据</span>
+                </div>
                 <a-typography-text type="secondary" class="compatibility-reason">{{ compatibility(item).reason }}</a-typography-text>
                 <a-button v-if="needsGGUF(item)" size="small" :loading="variantLoading[item.id]" @click="findGGUF(item)">查找可运行的 GGUF 仓库</a-button>
                 <GGUFFilePicker v-else-if="isGGUF(item)" :files="inventories[item.id]?.files || []" :mmproj="inventories[item.id]?.mmproj" :selected="selectedQuant[item.id]" :include-mmproj="includeMmproj[item.id]" :loading="variantLoading[item.id]" @inspect="inspectVariant(item)" @select="selectedQuant[item.id] = $event" @include-mmproj="includeMmproj[item.id] = $event" @download="downloadQuantized(item)" />
@@ -80,7 +91,7 @@ import { api } from '../../services/api'
 import { sourceURL } from '../../utils/source'
 import GGUFFilePicker, { type GGUFFileOption, type GGUFProjectionOption } from '../../components/GGUFFilePicker.vue'
 import type { CatalogItem, Host } from '../../types/api'
-type SearchItem = { id: string; name: string; source: string; downloads?: number; tags?: string[]; format?: string; category?: string; sizeBytes?: number }
+type SearchItem = { id: string; name: string; source: string; downloads?: number; likes?: number; tags?: string[]; format?: string; category?: string; sizeBytes?: number }
 const tab = ref('recommended'); const category = ref('all'); const catalog = ref<CatalogItem[]>([]); const host = ref<Host>(); const hardwareNotice = ref(''); const componentNotice = ref(localStorage.getItem('modeldock-market-components') === 'qwen-image-2.1')
 const componentRecommendations = [{ name: 'qwen3vl_8b_w4a8.safetensors', role: 'Qwen-Image 文本编码器', folder: 'ComfyUI/models/text_encoders', size: '约 5.9 GB', url: 'https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3vl_8b_w4a8.safetensors' }, { name: 'qwen_image_2.1_vae_bf16.safetensors', role: 'Qwen-Image VAE 解码器', folder: 'ComfyUI/models/vae', size: '约 645 MB', url: 'https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors' }]
 const componentLoading = ref<Record<string, boolean>>({})
@@ -94,12 +105,14 @@ function tags(item: SearchItem) { return (item.tags || []).map(tag => tag.toLowe
 function quantization(item: SearchItem) { return tags(item).find(tag => /^(?:iq)?[2-8]_[a-z0-9_]+$/.test(tag))?.toUpperCase() || '' }
 function isGGUF(item: SearchItem) { return tags(item).includes('gguf') || /gguf/i.test(item.id) }
 function sizeLabel(size?: number) { return size ? `${(size / 1024 ** 3).toFixed(2)} GB` : '大小未知' }
+function formatDownloads(value?: number) { if (!value) return '0'; if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`; if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`; return String(value) }
 function canDownload(item: SearchItem) { return ['本机可运行（估算）', '显存可容纳（估算）'].includes(compatibility(item).status) }
 function formatLabel(item: SearchItem) { const allTags = tags(item); if (allTags.includes('gguf') || /gguf/i.test(item.id)) return `GGUF${quantization(item) ? ` · ${quantization(item)}` : ''}`; if (allTags.includes('safetensors') || item.format === 'safetensors') return 'SafeTensors'; if (allTags.includes('ollama')) return 'Ollama'; return '格式未确认' }
 function needsGGUF(item: SearchItem) { const allTags = tags(item); const text = `${item.name} ${item.category || ''} ${allTags.join(' ')}`.toLowerCase(); return item.source === 'huggingface' && (allTags.includes('safetensors') || item.format === 'safetensors') && !allTags.includes('gguf') && /(text-generation|conversational|causal-lm|文本|对话|编程|代码)/.test(text) }
 function isImageGeneration(item: SearchItem) { const allTags = tags(item); return allTags.some(tag => ['text-to-image', 'image-to-image', 'image-editing', 'qwen-image'].includes(tag) || tag === 'pipeline_tag:text-to-image') }
 function compatibility(item: { name: string; category?: string; tags?: string[]; id?: string; source?: string; format?: string; sizeBytes?: number }) { const searchItem = item as SearchItem; const text = `${item.name} ${item.category || ''} ${(item.tags || []).join(' ')}`.toLowerCase(); const memory = host.value?.memoryGB || 0; const gpu = Math.max(0, ...(host.value?.gpus || []).map(item => item.memoryGB || 0)); const platform = host.value ? `${host.value.os}/${host.value.arch}` : '未知架构'; const hardware = `${platform}，${memory || '未知'} GB 内存，${gpu || '未知'} GB 显存`; const comfy = host.value?.runtimes.some(runtime => runtime.name === 'comfyui' && runtime.installed); if (needsGGUF(searchItem)) return { status: '当前格式不能运行', color: 'red', reason: `此仓库是 SafeTensors，llama.cpp 需要 GGUF 权重；请查找对应量化版本。硬件：${hardware}` }; const gguf = isGGUF(searchItem); const hasLlama = host.value?.runtimes.some(runtime => runtime.name === 'llama.cpp' && runtime.installed); if (gguf && isImageGeneration(searchItem)) return { status: comfy ? '需 ComfyUI 工作流' : '缺少图像运行时', color: comfy ? 'orange' : 'red', reason: `这是图像生成模型，不能用 llama.cpp 聊天。${comfy ? '已发现 ComfyUI，但还需 ComfyUI-GGUF 加载节点，以及基座的文本编码器和 VAE（本仓库不包含）。' : '需要 ComfyUI（含 ComfyUI-GGUF 加载节点）或 Diffusers；本仓库只含 Transformer 权重。'} 硬件：${hardware}` }; if (gguf && !quantization(searchItem)) return { status: '未确认量化文件', color: 'orange', reason: '仓库可能包含多个权重文件；为避免整仓库下载，暂不推荐直接下载' }; if (gguf && !item.sizeBytes) return { status: '需要检查文件大小', color: 'orange', reason: `运行时：${hasLlama ? '已发现 llama.cpp' : '未发现 llama.cpp'}；尚未读取所选权重大小。硬件：${hardware}` }; if (gguf && !hasLlama) return { status: '缺少 llama.cpp', color: 'red', reason: `GGUF 需要 llama.cpp；当前未发现该运行时。硬件：${hardware}` }; if (gguf && item.sizeBytes) { const weightGB = item.sizeBytes / 1024 ** 3; const estimatedRAM = weightGB + 2; if (memory && memory >= estimatedRAM) return { status: '本机可运行（估算）', color: 'green', reason: `${quantization(searchItem)} 权重 ${weightGB.toFixed(2)} GB；系统内存 ${memory} GB，高于约 ${estimatedRAM.toFixed(1)} GB 的权重与运行余量估算。显存 ${gpu || '未知'} GB，实际速度取决于 GPU 卸载比例` }; if (gpu && gpu >= weightGB + 1) return { status: '显存可容纳（估算）', color: 'green', reason: `${quantization(searchItem)} 权重 ${weightGB.toFixed(2)} GB，显存 ${gpu} GB；仍需预留上下文缓存` }; return { status: '硬件资源可能不足', color: 'red', reason: `权重 ${weightGB.toFixed(2)} GB，约需 ${estimatedRAM.toFixed(1)} GB 系统内存或 ${Math.ceil(weightGB + 1)} GB 显存；检测到内存 ${memory || '未知'} GB、显存 ${gpu || '未知'} GB` } } if (/(text-to-video|video-generation|diffusion|flux|sdxl|wan2)/.test(text)) return { status: '需图片/视频运行时', color: 'orange', reason: `${comfy ? '已发现 ComfyUI' : '当前未发现 ComfyUI'}；硬件：${hardware}，还需确认模型工作流和显存要求` }; if (/(image-text-to-text|vision-language)/.test(text)) return { status: '可运行文本，视觉待确认', color: 'orange', reason: `硬件：${hardware}；图像输入需确认对应 mmproj 文件和 llama.cpp 支持` }; return { status: '需进一步检查', color: 'default', reason: `硬件：${hardware}；参数量、权重格式和运行时信息不足，暂不推荐直接下载` } }
 async function search() { if (!query.value.trim()) { error.value = '请输入模型名称或关键词'; return }; if (searching.value) return; searching.value = true; searched.value = true; error.value = ''; variants.value = {}; try { results.value = await api.search(source.value, query.value.trim()) } catch (cause) { results.value = []; error.value = cause instanceof Error ? cause.message : '搜索失败，请检查网络连接后重试' } finally { searching.value = false } }
+function openNetworkSettings() { window.dispatchEvent(new CustomEvent('modeldock-navigate', { detail: 'network' })) }
 function quantizationFromPath(path: string) { const base = path.split(/[\\/]/).pop()?.replace(/\.gguf$/i, '') || ''; const match = base.match(/(?:^|[._-])(IQ[1-8]_[A-Z0-9_]+|TQ[1-2]_[A-Z0-9_]+|MXFP[0-9]+|BF16|Q[2-8]_[A-Z0-9_]+|Q[2-8]|F16|F32)$/i); return match?.[1].toUpperCase() || '' }
 function assessSize(sizeBytes: number, item: SearchItem) { const memory = host.value?.memoryGB || 0; const gpu = Math.max(0, ...(host.value?.gpus || []).map(item => item.memoryGB || 0)); const comfy = host.value?.runtimes.some(runtime => runtime.name === 'comfyui' && runtime.installed); const image = isImageGeneration(item); const weightGB = sizeBytes / 1024 ** 3; if (image && !comfy) return { compatible: false, reason: '需要 ComfyUI 和 ComfyUI-GGUF；本仓库还不含文本编码器、VAE' }; if (!image && !host.value?.runtimes.some(runtime => runtime.name === 'llama.cpp' && runtime.installed)) return { compatible: false, reason: '未检测到 llama.cpp' }; if (!sizeBytes) return { compatible: false, reason: '仓库未提供文件大小' }; const runtimeMargin = image ? 4 : 2; if (memory && memory >= weightGB + runtimeMargin) return { compatible: true, reason: `内存约需 ${(weightGB + runtimeMargin).toFixed(1)} GB${image ? '，另需 ComfyUI-GGUF、文本编码器和 VAE' : ''}` }; if (memory >= 2 && gpu && gpu >= weightGB + (image ? 4 : 1)) return { compatible: true, reason: `显存约需 ${Math.ceil(weightGB + (image ? 4 : 1))} GB${image ? '，另需 ComfyUI-GGUF、文本编码器和 VAE' : ''}` }; return { compatible: false, reason: `约需 ${(weightGB + runtimeMargin).toFixed(1)} GB 内存或 ${Math.ceil(weightGB + (image ? 4 : 1))} GB 显存${image ? '，并需 ComfyUI-GGUF、文本编码器和 VAE' : ''}` } }
 async function inspectVariant(item: SearchItem) {
@@ -160,6 +173,9 @@ onMounted(async () => { try { const [detected, popular] = await Promise.all([api
 .market-card-name { min-width: 0; flex: 1; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
 .market-detail-link { flex: none; color: var(--theme-accent); font-size: 12px; white-space: nowrap; }
 .compatibility-reason { display: block; margin-top: 8px; min-height: 36px; font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.market-search-tags { row-gap: 8px; }
+.market-search-stats { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; color: var(--theme-muted); font-size: 12px; line-height: 18px; }
+.market-page :deep(.ant-tag-orange) { background: color-mix(in srgb, #d48806 17%, var(--theme-surface)); border-color: color-mix(in srgb, #d48806 55%, var(--theme-border)); color: #ffd591; }
 .market-page :deep(.ant-card-body) { min-width: 0; }
 @media (max-width: 760px) { .model-row { flex-direction: column; }.model-assessment { justify-content: flex-start; max-width: 100%; } }
 .component-notice { margin-bottom: 16px; }.component-notice :deep(.ant-list-item) { padding-inline: 0; gap: 16px; }.component-notice :deep(.ant-list-item-meta-title) { overflow-wrap: anywhere; }.component-list { margin: 10px 0; }

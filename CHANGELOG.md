@@ -1,5 +1,85 @@
 # Changelog
 
+## v0.1.1 - 2026-12-06
+
+### Changes
+
+- 增加统一版本管理、跨平台桌面构建和 GitHub Actions 自动发布流程。
+
+
+## v0.1.0 - 2026-12-06
+
+### Release process
+
+- 增加统一版本号、CLI 版本查询和健康接口版本信息。
+- 增加 `scripts/release.sh`，用于递增补丁版本、更新 CHANGELOG、运行检查、提交、打 tag 并推送。
+- 增加 GitHub Actions 发版流水线，构建 macOS arm64/x86_64、Windows 桌面端，以及 macOS、Linux、Windows 服务二进制，并自动发布 GitHub Release。
+
+## 2026-12-06
+
+### Features
+
+- 增加原生 llama-server 管理入口。ModelDock 负责选择已纳入管理的 GGUF、应用上下文/GPU 层数/Flash Attention/最大输出/端口配置并启动或停止服务，Codex、Claude、Pi 等客户端直接连接 llama-server 的 `/v1`。
+- 合并本地 API 的使用入口。模型选择、原生服务启停、客户端 Base URL、API Key、日志和统计集中在“本地 API”页面，运行时设置页只保留推理引擎参数，避免同一项能力分散在两个页面。
+- 优化本地 API 页面表达：认证设置、推荐的原生 llama-server 地址和备用兼容地址分区展示，明确 GGUF、Ollama 和兼容服务的使用场景，避免用户面对两套相同入口。
+- 扩展 llama.cpp 参数配置：增加生成线程、批处理线程、逻辑/物理批大小、并行会话、连续批处理、mmap/mlock、NUMA、RoPE 缩放、KV Cache 类型和随机种子；参数会按当前操作系统保存，并在启动时传给 llama-server。
+- 补充 HTTP 线程、提示词保留 token、KV Cache 卸载、多 GPU 分割模式、GPU 比例和主 GPU 参数，覆盖常用脚本中的服务并发与多卡启动选项。
+- 原生服务自动复用本地 API 页面配置的 API Key，并保持默认 `127.0.0.1` 监听。没有配置密钥时仍可用于本机调用，页面会显示当前安全边界。
+- GGUF 模型清单包含 `mmproj*.gguf` 时，启动原生服务自动传入 `--mmproj`，视觉模型不再因为遗漏多模态投影文件而退化为纯文本服务。
+- 对外 API 统一为 ModelDock 管理的原生 llama-server；旧 ModelDock `/v1` 代理代码暂时保留用于迁移兼容，不再在页面中作为第二套连接入口。
+- 合并本地 API 页面中的认证和服务连接区域，页面只保留一个 llama-server 管理卡片，移除“使用兼容服务”等旧状态文案。
+- 将 llama-server 基础参数和折叠的高级参数移到“本地 API”页面，运行时设置页只保留路径、模式和端口；本地 API 页面增加原生日志的定时刷新展示。
+- 移除服务设置页的“最近运行日志”折叠区，实时日志只在独立“运行日志”页签显示；Token 统计页只保留原生 metrics 汇总。
+- 修复 llama-server 新版 metrics 前缀导致 token 统计为空的问题，读取 `llamacpp:prompt_tokens_total`、`llamacpp:tokens_predicted_total` 和生成耗时指标。
+- 修正 macOS 内存统计算法，按 active、wired 和 compressed 页面计算已用内存，排除 inactive/cache，避免 128GB Mac 在实际使用约 31GB 时显示 82%。
+- Token 累计改为 SQLite 持久计数器，按 llama-server metrics 相邻采样的增量累加，处理服务重启后原生计数器归零的情况；页面累计值和每日值不会因重启清零。
+- 新增 Wails 桌面入口 `cmd/modeldock-desktop` 和统一启动脚本，桌面窗口自动托管本地 ModelDock 服务，使用动态本地端口避免与浏览器开发服务冲突；浏览器模式和桌面模式共用 Vue 页面、SQLite 数据和运行时。
+- 新增“硬件监控”页面，实时曲线展示 CPU、内存、磁盘读写、NVIDIA GPU 利用率、显存和温度，保留最近 2 分钟采样并兼容 macOS、Windows、Linux 的可用系统指标。
+- 硬件信息区域增加 CPU 核心数、系统盘总容量/可用容量、GPU 型号和显存；Apple Silicon 显示 Apple GPU 与统一内存容量。
+- 修复 macOS 监控：使用 IOKit 读取 Apple GPU 利用率，并按 macOS iostat 格式解析磁盘活动，不再默认显示 NVIDIA 或持续为 0。
+- 增加 CPU 温度和风扇转速监控卡片。macOS 优先尝试 powermetrics，Linux 使用 sensors，Windows 使用系统热区接口；系统未开放传感器时显示“—”，避免把不可用数据显示成 0℃。
+- macOS 在 powermetrics 需要管理员权限时增加 IOKit 电池/系统温度回退读取，当前设备可以显示约 32℃ 的系统温度；风扇没有公开转速数据时继续显示“—”。
+- 参考 mtool 移植 Apple Silicon SMC IOKit 读取，直接读取 `Tp*`/`Tg*` 温度 key 和 `F*` 风扇 key，无需用户安装工具或 sudo；ModelDock 现在可显示 Apple GPU 温度和风扇实际 RPM（被动散热设备的 0 RPM 也会保留）。
+- GPU 监控拆分为独立的 GPU 利用率、显存/统一内存使用和显卡温度三个指标区及三条曲线，避免把显存和温度混在同一图表中。
+- 将 llama-server API 端口从运行时参数页移到“本地 API”页面，增加可复制的原生 Base URL，方便配置 Codex、Claude、Pi 等外部客户端。
+- 将“更新到最新版”改为直接读取 llama.cpp 官方 GitHub Release，按平台/架构下载并校验 SHA-256，安装到 ModelDock 运行时目录后更新配置；不再依赖 Homebrew 或 winget。
+- llama-server 启动时启用原生 Prometheus metrics，页面统计直接读取原生服务的请求数、输入 token、输出 token 和生成速度。
+
+## 2026-12-05
+
+### Features
+
+- 在“存储设置”增加网络与代理配置，支持系统代理、手动 HTTP/HTTPS 代理和直连模式。
+- 代理设置持久化到 SQLite，服务重启后自动恢复；模型市场、模型清单、断点下载及 ComfyUI 组件下载统一使用当前代理，保存后立即生效。
+- 增加 Hugging Face 连通性测试和当前生效代理提示，网络失败时保留中文错误说明。
+- 模型市场搜索结果增加 Hugging Face 下载量和收藏数，Ollama 结果显示模型大小，帮助用户比较候选模型。
+- 修复深色主题下橙色状态标签背景和文字对比度不足的问题。
+- 增加独立的“网络设置”菜单，代理模式和连通性测试不再隐藏在存储设置页面底部。
+- 模型市场网络错误提示增加直达网络设置的入口，并说明 connection reset 和 timeout 的处理方向。
+- 修复新 GGUF 张量类型触发纯 Go 引擎失败的问题，纯 Go 读取失败时会自动回退到已配置的 llama-server。
+- 识别 llama.cpp 不支持 Qwen4 tokenizer 的加载错误，执行过程会提示更新运行时，而不是只显示 `llama-server stopped`。
+- 增加本机 OpenAI 兼容接口 `/v1/models` 和 `/v1/chat/completions`，可让 Codex、Pi、Open WebUI 和 OpenAI SDK 调用已纳入管理的 GGUF 与 Ollama 模型。
+- OpenAI 兼容模型列表过滤图像、视频和 VAE 等非聊天模型，避免外部客户端选择后无法对话。
+- 修复 Qwen4 思考模式占满输出预算导致任务完成但聊天正文为空的问题，ModelDock 默认关闭模板思考并显示最终回答。
+- 运行时设置增加基于主机内存的 llama.cpp 推荐配置，支持修改上下文长度、GPU 层数、最大输出 token 和 Flash Attention。
+- 网络设置增加本地 OpenAI API 的开关和 API Key 配置，并增加 SQLite 调用日志、耗时和输入输出 token 统计。
+- 修复 llama.cpp 1.1.1 的 Flash Attention 参数格式，避免启用后服务启动失败。
+- 拆分运行时设置为 llama.cpp、ComfyUI、媒体封装和其它运行时四个子页签，减少单页滚动。
+- 将本地 OpenAI API 和调用日志移到独立的“本地 API”菜单页面，网络设置页面只保留代理配置。
+- 将 Ollama 统一为“运行时设置”中的独立子页签，避免左侧菜单和其它运行时列表重复显示。
+- 本地模型支持设置别名，模型卡片和模型交互选择器优先显示别名，原始模型名仍保留在卡片中。
+- 增强 OpenAI API 对 Pi 等客户端的兼容性，支持 `input` 请求字段和 `/v1/responses`，缺少模型名时自动选择可用聊天模型。
+- 增加 `stream=true` 的 SSE 兼容响应，Pi 等默认启用流式请求的客户端不再收到 400。
+- 将 Qwen 等模型输出的 `<tool_call>` XML 转换为 OpenAI `tool_calls`，兼容 Pi 的 bash、文件读取等 Agent 工具调用。
+- 完善 Agent 工具调用闭环，转发 OpenAI `tools` 定义，保留 assistant/tool 调用上下文，并支持 llama-server 原生 tool_calls 与多参数 XML 工具调用。
+- 修复 Ollama 由桌面启动器或 launchctl 运行时 PATH 不完整导致的误报，ModelDock 现在直接探测已配置的 Ollama HTTP 地址。
+- llama.cpp 会根据当前请求的历史消息、工具定义和输出预算自动扩展上下文，避免 Pi 的长 Agent 提示词超过固定 4096 上下文。
+- 重做本地 API 调用日志页面，表格跟随暗色主题，并增加请求数、成功率、总 token、输入输出 token、平均生成速度、错误数和平均耗时汇总。
+- 增加聊天模板和工具定义的上下文安全余量，避免请求刚好超过 16384 等上下文边界。
+- 将上下文自动扩展的安全余量提高到 4096，避免长 Agent 请求在 16384 边界附近反复失败。
+- 上下文自动估算增加 Claude/Pi 工具 schema，占用较大的 tools 定义会计入上下文并触发 32768 等更大档位。
+- 修复暗色主题下 Ollama 服务地址前缀文字发黑的问题，增加 ComfyUI 操作区和说明文字的间距。
+
 ## 2026-11-19
 
 - 接通图像模型的 ComfyUI 生成链路：ModelDock 自动提交生成工作流、轮询任务并回收图片结果；生成前检查 ComfyUI-GGUF、Qwen-Image 文本编码器和 VAE，缺少组件时直接给出准备提示，不再显示“工作流执行接口尚未配置”。

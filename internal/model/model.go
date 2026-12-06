@@ -12,6 +12,7 @@ type File struct {
 type Manifest struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
+	Alias       string    `json:"alias,omitempty"`
 	Parameters  string    `json:"parameters,omitempty"`
 	Quant       string    `json:"quantization,omitempty"`
 	Source      string    `json:"source"`

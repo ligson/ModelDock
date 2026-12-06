@@ -63,13 +63,136 @@ func migrate(d *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	_, err = d.Exec(`CREATE TABLE IF NOT EXISTS llama_token_samples (id INTEGER PRIMARY KEY AUTOINCREMENT, sampled_at TEXT NOT NULL, prompt_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, predicted_tokens INTEGER NOT NULL DEFAULT 0, generation_seconds REAL NOT NULL DEFAULT 0, processing_requests INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS idx_llama_token_samples_time ON llama_token_samples(sampled_at); CREATE TABLE IF NOT EXISTS llama_token_totals (id INTEGER PRIMARY KEY CHECK(id=1), prompt_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, predicted_tokens INTEGER NOT NULL DEFAULT 0, generation_seconds REAL NOT NULL DEFAULT 0, today TEXT NOT NULL DEFAULT '', today_prompt_tokens INTEGER NOT NULL DEFAULT 0, today_cached_tokens INTEGER NOT NULL DEFAULT 0, today_predicted_tokens INTEGER NOT NULL DEFAULT 0, last_prompt_tokens INTEGER NOT NULL DEFAULT 0, last_cached_tokens INTEGER NOT NULL DEFAULT 0, last_predicted_tokens INTEGER NOT NULL DEFAULT 0, last_generation_seconds REAL NOT NULL DEFAULT 0, processing_requests INTEGER NOT NULL DEFAULT 0)`)
+	if err != nil {
+		return err
+	}
+	_, _ = d.Exec(`INSERT OR IGNORE INTO llama_token_totals(id,prompt_tokens,cached_tokens,predicted_tokens,generation_seconds,processing_requests,last_prompt_tokens,last_cached_tokens,last_predicted_tokens,last_generation_seconds) SELECT 1,COALESCE(MAX(prompt_tokens),0),COALESCE(MAX(cached_tokens),0),COALESCE(MAX(predicted_tokens),0),COALESCE(MAX(generation_seconds),0),COALESCE(MAX(processing_requests),0),COALESCE(MAX(prompt_tokens),0),COALESCE(MAX(cached_tokens),0),COALESCE(MAX(predicted_tokens),0),COALESCE(MAX(generation_seconds),0) FROM llama_token_samples`)
 	for _, q := range []string{`ALTER TABLE models ADD COLUMN local_path TEXT NOT NULL DEFAULT ''`, `ALTER TABLE models ADD COLUMN available INTEGER NOT NULL DEFAULT 0`, `ALTER TABLE models ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0`, `ALTER TABLE models ADD COLUMN last_scanned TEXT NOT NULL DEFAULT ''`, `ALTER TABLE models ADD COLUMN managed INTEGER NOT NULL DEFAULT 0`} {
 		_, _ = d.Exec(q)
 	}
 	for _, q := range []string{`ALTER TABLE tasks ADD COLUMN failure_kind TEXT NOT NULL DEFAULT ''`, `ALTER TABLE tasks ADD COLUMN speed_bps INTEGER NOT NULL DEFAULT 0`, `ALTER TABLE tasks ADD COLUMN eta_seconds INTEGER NOT NULL DEFAULT 0`} {
 		_, _ = d.Exec(q)
 	}
+	_, _ = d.Exec(`ALTER TABLE models ADD COLUMN alias TEXT NOT NULL DEFAULT ''`)
+	_, err = d.Exec(`CREATE TABLE IF NOT EXISTS api_call_logs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 200,
+		latency_ms INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+		error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+	)`)
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{`ALTER TABLE api_call_logs ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0`, `ALTER TABLE api_call_logs ADD COLUMN tokens_per_second REAL NOT NULL DEFAULT 0`} {
+		_, _ = d.Exec(q)
+	}
+	_, _ = d.Exec(`UPDATE api_call_logs SET total_tokens=input_tokens+output_tokens, tokens_per_second=CASE WHEN latency_ms>0 THEN output_tokens*1000.0/latency_ms ELSE 0 END WHERE total_tokens=0`)
 	return nil
+}
+
+type LlamaTokenSample struct {
+	SampledAt          time.Time `json:"sampledAt"`
+	PromptTokens       int64     `json:"promptTokens"`
+	CachedTokens       int64     `json:"cachedTokens"`
+	PredictedTokens    int64     `json:"predictedTokens"`
+	GenerationSeconds  float64   `json:"generationSeconds"`
+	ProcessingRequests int64     `json:"processingRequests"`
+}
+
+func (d *DB) AddLlamaTokenSample(ctx context.Context, sample LlamaTokenSample) error {
+	tx, err := d.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO llama_token_samples(sampled_at,prompt_tokens,cached_tokens,predicted_tokens,generation_seconds,processing_requests) VALUES(?,?,?,?,?,?)`, sample.SampledAt.UTC().Format(time.RFC3339Nano), sample.PromptTokens, sample.CachedTokens, sample.PredictedTokens, sample.GenerationSeconds, sample.ProcessingRequests); err != nil {
+		return err
+	}
+	var lp, lc, lo int64
+	var ls float64
+	_ = tx.QueryRowContext(ctx, `SELECT last_prompt_tokens,last_cached_tokens,last_predicted_tokens,last_generation_seconds FROM llama_token_totals WHERE id=1`).Scan(&lp, &lc, &lo, &ls)
+	dp, dc, do, ds := sample.PromptTokens-lp, sample.CachedTokens-lc, sample.PredictedTokens-lo, sample.GenerationSeconds-ls
+	if dp < 0 {
+		dp = sample.PromptTokens
+	}
+	if dc < 0 {
+		dc = sample.CachedTokens
+	}
+	if do < 0 {
+		do = sample.PredictedTokens
+	}
+	if ds < 0 {
+		ds = sample.GenerationSeconds
+	}
+	day := sample.SampledAt.UTC().Format("2006-01-02")
+	_, err = tx.ExecContext(ctx, `INSERT INTO llama_token_totals(id,prompt_tokens,cached_tokens,predicted_tokens,generation_seconds,today,today_prompt_tokens,today_cached_tokens,today_predicted_tokens,last_prompt_tokens,last_cached_tokens,last_predicted_tokens,last_generation_seconds,processing_requests) VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET prompt_tokens=llama_token_totals.prompt_tokens+excluded.prompt_tokens,cached_tokens=llama_token_totals.cached_tokens+excluded.cached_tokens,predicted_tokens=llama_token_totals.predicted_tokens+excluded.predicted_tokens,generation_seconds=llama_token_totals.generation_seconds+excluded.generation_seconds,today=excluded.today,today_prompt_tokens=CASE WHEN llama_token_totals.today=excluded.today THEN llama_token_totals.today_prompt_tokens+excluded.today_prompt_tokens ELSE excluded.today_prompt_tokens END,today_cached_tokens=CASE WHEN llama_token_totals.today=excluded.today THEN llama_token_totals.today_cached_tokens+excluded.today_cached_tokens ELSE excluded.today_cached_tokens END,today_predicted_tokens=CASE WHEN llama_token_totals.today=excluded.today THEN llama_token_totals.today_predicted_tokens+excluded.today_predicted_tokens ELSE excluded.today_predicted_tokens END,last_prompt_tokens=excluded.last_prompt_tokens,last_cached_tokens=excluded.last_cached_tokens,last_predicted_tokens=excluded.last_predicted_tokens,last_generation_seconds=excluded.last_generation_seconds,processing_requests=excluded.processing_requests`, dp, dc, do, ds, day, dp, dc, do, sample.PromptTokens, sample.CachedTokens, sample.PredictedTokens, sample.GenerationSeconds, sample.ProcessingRequests)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (d *DB) LlamaTokenSummary(ctx context.Context) (map[string]any, error) {
+	var prompt, cached, predicted int64
+	var seconds float64
+	var processing int64
+	var todayPrompt, todayCached, todayPredicted int64
+	var day string
+	err := d.SQL.QueryRowContext(ctx, `SELECT prompt_tokens,cached_tokens,predicted_tokens,generation_seconds,processing_requests,today,today_prompt_tokens,today_cached_tokens,today_predicted_tokens FROM llama_token_totals WHERE id=1`).Scan(&prompt, &cached, &predicted, &seconds, &processing, &day, &todayPrompt, &todayCached, &todayPredicted)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return map[string]any{"promptTokens": 0, "cachedTokens": 0, "predictedTokens": 0, "generationSeconds": 0, "processingRequests": 0, "todayPromptTokens": 0, "todayCachedTokens": 0, "todayPredictedTokens": 0}, nil
+		}
+		return nil, err
+	}
+	if day != time.Now().UTC().Format("2006-01-02") {
+		todayPrompt, todayCached, todayPredicted = 0, 0, 0
+	}
+	return map[string]any{"promptTokens": prompt, "cachedTokens": cached, "predictedTokens": predicted, "generationSeconds": seconds, "processingRequests": processing, "todayPromptTokens": todayPrompt, "todayCachedTokens": todayCached, "todayPredictedTokens": todayPredicted, "sampledAt": time.Now().UTC()}, nil
+}
+
+type APICallLog struct {
+	ID              int64     `json:"id"`
+	Endpoint        string    `json:"endpoint"`
+	Model           string    `json:"model"`
+	Status          int       `json:"status"`
+	LatencyMS       int64     `json:"latencyMs"`
+	InputTokens     int       `json:"inputTokens"`
+	OutputTokens    int       `json:"outputTokens"`
+	TotalTokens     int       `json:"totalTokens"`
+	TokensPerSecond float64   `json:"tokensPerSecond"`
+	Error           string    `json:"error,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
+}
+
+func (d *DB) AddAPICallLog(ctx context.Context, log APICallLog) error {
+	log.TotalTokens = log.InputTokens + log.OutputTokens
+	if log.LatencyMS > 0 {
+		log.TokensPerSecond = float64(log.OutputTokens) * 1000 / float64(log.LatencyMS)
+	}
+	_, err := d.SQL.ExecContext(ctx, `INSERT INTO api_call_logs(endpoint,model,status,latency_ms,input_tokens,output_tokens,total_tokens,tokens_per_second,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, log.Endpoint, log.Model, log.Status, log.LatencyMS, log.InputTokens, log.OutputTokens, log.TotalTokens, log.TokensPerSecond, log.Error, time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+func (d *DB) APICallLogs(ctx context.Context, limit int) ([]APICallLog, error) {
+	if limit < 1 || limit > 500 {
+		limit = 100
+	}
+	rows, err := d.SQL.QueryContext(ctx, `SELECT id,endpoint,model,status,latency_ms,input_tokens,output_tokens,total_tokens,tokens_per_second,error,created_at FROM api_call_logs ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]APICallLog, 0)
+	for rows.Next() {
+		var item APICallLog
+		var created string
+		if err = rows.Scan(&item.ID, &item.Endpoint, &item.Model, &item.Status, &item.LatencyMS, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.TokensPerSecond, &item.Error, &created); err != nil {
+			return nil, err
+		}
+		item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 type VideoBatchRecord struct{ ID, Status, Payload string }
@@ -297,16 +420,16 @@ func (d *DB) SaveModel(ctx context.Context, m model.Manifest) error {
 	tasks, _ := json.Marshal(m.Task)
 	files, _ := json.Marshal(m.Files)
 	runtimes, _ := json.Marshal(m.Runtimes)
-	_, err := d.SQL.ExecContext(ctx, `INSERT INTO models(id,name,parameters,quantization,source,format,task_json,license,files_json,runtimes_json,created_at,updated_at,local_path,available,size_bytes,last_scanned,managed)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,parameters=excluded.parameters,quantization=excluded.quantization,source=excluded.source,format=excluded.format,task_json=excluded.task_json,license=excluded.license,files_json=excluded.files_json,runtimes_json=excluded.runtimes_json,updated_at=excluded.updated_at,local_path=excluded.local_path,available=excluded.available,size_bytes=excluded.size_bytes,last_scanned=excluded.last_scanned,managed=excluded.managed`,
-		m.ID, m.Name, m.Parameters, m.Quant, m.Source, m.Format, string(tasks), m.License, string(files), string(runtimes), m.CreatedAt.Format(time.RFC3339Nano), m.UpdatedAt.Format(time.RFC3339Nano), m.LocalPath, m.Available, m.SizeBytes, m.LastScanned.Format(time.RFC3339Nano), m.Managed)
+	_, err := d.SQL.ExecContext(ctx, `INSERT INTO models(id,name,alias,parameters,quantization,source,format,task_json,license,files_json,runtimes_json,created_at,updated_at,local_path,available,size_bytes,last_scanned,managed)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,alias=CASE WHEN excluded.alias<>'' THEN excluded.alias ELSE models.alias END,parameters=excluded.parameters,quantization=excluded.quantization,source=excluded.source,format=excluded.format,task_json=excluded.task_json,license=excluded.license,files_json=excluded.files_json,runtimes_json=excluded.runtimes_json,updated_at=excluded.updated_at,local_path=excluded.local_path,available=excluded.available,size_bytes=excluded.size_bytes,last_scanned=excluded.last_scanned,managed=excluded.managed`,
+		m.ID, m.Name, m.Alias, m.Parameters, m.Quant, m.Source, m.Format, string(tasks), m.License, string(files), string(runtimes), m.CreatedAt.Format(time.RFC3339Nano), m.UpdatedAt.Format(time.RFC3339Nano), m.LocalPath, m.Available, m.SizeBytes, m.LastScanned.Format(time.RFC3339Nano), m.Managed)
 	return err
 }
 
 func scanModel(row interface{ Scan(...any) error }) (model.Manifest, error) {
 	var m model.Manifest
 	var tasks, files, runtimes, created, updated, lastScanned string
-	err := row.Scan(&m.ID, &m.Name, &m.Parameters, &m.Quant, &m.Source, &m.Format, &tasks, &m.License, &files, &runtimes, &created, &updated, &m.LocalPath, &m.Available, &m.SizeBytes, &lastScanned, &m.Managed)
+	err := row.Scan(&m.ID, &m.Name, &m.Alias, &m.Parameters, &m.Quant, &m.Source, &m.Format, &tasks, &m.License, &files, &runtimes, &created, &updated, &m.LocalPath, &m.Available, &m.SizeBytes, &lastScanned, &m.Managed)
 	if err != nil {
 		return m, err
 	}
@@ -331,7 +454,7 @@ func scanModel(row interface{ Scan(...any) error }) (model.Manifest, error) {
 }
 
 func (d *DB) Models(ctx context.Context) ([]model.Manifest, error) {
-	rows, err := d.SQL.QueryContext(ctx, `SELECT id,name,parameters,quantization,source,format,task_json,license,files_json,runtimes_json,created_at,updated_at,local_path,available,size_bytes,last_scanned,managed FROM models ORDER BY updated_at DESC`)
+	rows, err := d.SQL.QueryContext(ctx, `SELECT id,name,alias,parameters,quantization,source,format,task_json,license,files_json,runtimes_json,created_at,updated_at,local_path,available,size_bytes,last_scanned,managed FROM models ORDER BY updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +470,7 @@ func (d *DB) Models(ctx context.Context) ([]model.Manifest, error) {
 	return out, rows.Err()
 }
 func (d *DB) Model(ctx context.Context, id string) (model.Manifest, error) {
-	return scanModel(d.SQL.QueryRowContext(ctx, `SELECT id,name,parameters,quantization,source,format,task_json,license,files_json,runtimes_json,created_at,updated_at,local_path,available,size_bytes,last_scanned,managed FROM models WHERE id=?`, id))
+	return scanModel(d.SQL.QueryRowContext(ctx, `SELECT id,name,alias,parameters,quantization,source,format,task_json,license,files_json,runtimes_json,created_at,updated_at,local_path,available,size_bytes,last_scanned,managed FROM models WHERE id=?`, id))
 }
 func (d *DB) DeleteModel(ctx context.Context, id string) error {
 	r, err := d.SQL.ExecContext(ctx, `DELETE FROM models WHERE id=?`, id)
@@ -370,6 +493,11 @@ func (d *DB) SetModelManaged(ctx context.Context, id string, managed bool) error
 		return fmt.Errorf("model %q not found", id)
 	}
 	return nil
+}
+
+func (d *DB) SetModelAlias(ctx context.Context, id, alias string) error {
+	_, err := d.SQL.ExecContext(ctx, `UPDATE models SET alias=?,updated_at=? WHERE id=?`, strings.TrimSpace(alias), time.Now().UTC().Format(time.RFC3339Nano), id)
+	return err
 }
 
 // MarkRootModelsUnavailable keeps the historical index while reflecting files

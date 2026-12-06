@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">ModelDock</title>
+  <desc id="desc">A model core inside a local runtime dock</desc>
+  <defs>
+    <linearGradient id="dock" x1="64" y1="48" x2="448" y2="464" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#233553"/>
+      <stop offset="1" stop-color="#0E1728"/>
+    </linearGradient>
+    <linearGradient id="core" x1="145" y1="126" x2="369" y2="386" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8CB4FF"/>
+      <stop offset=".5" stop-color="#5F8FF4"/>
+      <stop offset="1" stop-color="#35D0B0"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="9" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#dock)" stroke="#3D557A" stroke-width="10"/>
+  <path d="M96 350V162c0-24 20-44 44-44h232c24 0 44 20 44 44v188c0 24-20 44-44 44H140c-24 0-44-20-44-44Z" fill="#111D31" stroke="#496486" stroke-width="8"/>
+  <path d="M138 362h236" stroke="#5C7CA6" stroke-width="8" stroke-linecap="round" opacity=".65"/>
+  <path d="M154 208 205 158l51 51 51-51 51 50v126l-51 50-51-50-51 50-51-50Z" fill="none" stroke="url(#core)" stroke-width="18" stroke-linejoin="round" filter="url(#glow)"/>
+  <path d="m181 242 38-38 37 38 37-38 38 38" fill="none" stroke="#E8F1FF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="108" cy="154" r="15" fill="#F3B45F"/><circle cx="404" cy="154" r="15" fill="#EF7D8B"/>
+  <circle cx="108" cy="358" r="15" fill="#35D0B0"/><circle cx="404" cy="358" r="15" fill="#8CB4FF"/>
+  <path d="M108 154h36M368 154h36M108 358h36M368 358h36" stroke="#7897C0" stroke-width="6" stroke-linecap="round"/>
+</svg>

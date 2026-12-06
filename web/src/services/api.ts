@@ -1,4 +1,4 @@
-import type { CatalogItem, Host, ModelManifest, OllamaStatus, Recommendation, RuntimeDirectory, RuntimeEngine, RuntimeEngines, RuntimePlan, StorageRoot, Task, TaskEvent } from '../types/api'
+import type { CatalogItem, Host, ModelManifest, OllamaStatus, ProxyConfig, Recommendation, RuntimeDirectory, RuntimeEngine, RuntimeEngines, RuntimePlan, StorageRoot, Task, TaskEvent } from '../types/api'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
@@ -10,20 +10,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   host: () => request<Host>('/api/host'),
+  monitor: () => request<{ timestamp: string; cpu: number; memory: number; memoryUsedMB: number; memoryTotalMB: number; diskReadMBps: number; diskWriteMBps: number; cpuTemperature: number; temperatureAvailable: boolean; fanRPM: number; fanAvailable: boolean; gpus: Array<{ name: string; util: number; memoryUsedMB: number; memoryTotalMB: number; temperature: number }> }>('/api/monitor'),
+  hardware: () => request<{ os: string; arch: string; cpuCores: number; cpuLogicalCores: number; diskTotalGB: number; diskFreeGB: number; unifiedMemory: boolean; unifiedMemoryGB: number; gpus: Array<{ name: string; memoryTotalMB: number }> }>('/api/monitor/hardware'),
   models: () => request<ModelManifest[]>('/api/models'),
   tasks: () => request<Task[]>('/api/tasks'),
   taskEvents: (id: string) => request<TaskEvent[]>(`/api/tasks/${encodeURIComponent(id)}/events`),
   recommend: () => request<Recommendation[]>('/api/recommend'),
   catalog: () => request<CatalogItem[]>('/api/catalog'),
   storage: () => request<{ root: string; roots: StorageRoot[] }>('/api/storage'),
-  search: (source: string, query: string) => request<Array<{ id: string; name: string; source: string; downloads?: number; tags?: string[] }>>(`/api/search?source=${encodeURIComponent(source)}&q=${encodeURIComponent(query)}`),
+  proxy: () => request<ProxyConfig>('/api/network/proxy'),
+  saveProxy: (input: { mode: string; url?: string }) => request<ProxyConfig>('/api/network/proxy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
+  testProxy: () => request<{ message: string; effective: string }>('/api/network/proxy/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }),
+  search: (source: string, query: string) => request<Array<{ id: string; name: string; source: string; downloads?: number; likes?: number; tags?: string[] }>>(`/api/search?source=${encodeURIComponent(source)}&q=${encodeURIComponent(query)}`),
   manifest: (source: string, id: string, quantization = '', includeMmproj = false, inspectOnly = false) => request<ModelManifest>('/api/source/manifest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source, id, quantization, includeMmproj, inspectOnly }) }),
   download: (id: string) => request<Task>(`/api/models/${encodeURIComponent(id)}/download`, { method: 'POST' }),
   runtimePlan: (modelId: string) => request<RuntimePlan>('/api/runtime/plan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId }) }),
   runtime: () => request<RuntimeDirectory>('/api/runtime'),
   saveRuntime: (root: string) => request<RuntimeDirectory>('/api/runtime', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ root }) }),
   runtimeEngines: () => request<RuntimeEngines>('/api/runtime/engines'),
-  saveRuntimeEngine: (input: { path: string; ffmpegPath?: string; mode: string; apiPort: number; comfyPath?: string; comfyMode?: string; comfyPort?: number; comfyAutoUpdate?: boolean }) => request<RuntimeEngines>('/api/runtime/engines', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
+  saveRuntimeEngine: (input: { path: string; ffmpegPath?: string; mode: string; apiPort: number; comfyPath?: string; comfyMode?: string; comfyPort?: number; comfyAutoUpdate?: boolean; contextSize?: number; gpuLayers?: number; flashAttention?: boolean; maxTokens?: number; threads?: number; threadsBatch?: number; batchSize?: number; ubatchSize?: number; parallel?: number; continuousBatching?: boolean; mmap?: boolean; mlock?: boolean; numa?: string; ropeScaling?: string; ropeScale?: string; ropeFreqBase?: string; ropeFreqScale?: string; cacheTypeK?: string; cacheTypeV?: string; seed?: string; threadsHttp?: number; keep?: number; noKvOffload?: boolean; splitMode?: string; tensorSplit?: string; mainGpu?: number }) => request<RuntimeEngines>('/api/runtime/engines', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
+  startLlama: (modelId: string) => request<{ modelId: string; modelName: string; baseURL: string; openAIBaseURL: string }>('/api/runtime/llama/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId }) }),
+  stopLlama: () => request('/api/runtime/llama/stop', { method: 'POST' }),
+  llamaStatus: () => request<{ running: boolean; baseURL: string; openAIBaseURL: string; log: string; modelId?: string }>('/api/runtime/llama/status'),
+  llamaMetrics: () => request<Record<string, number>>('/api/runtime/llama/metrics'),
+  llamaTokenSummary: () => request<Record<string, number>>('/api/runtime/llama/token-summary'),
+  updateLlama: () => request<{ message: string; output: string }>('/api/runtime/llama/update', { method: 'POST' }),
+  apiConfig: () => request<{ enabled: boolean; keyConfigured: boolean }>('/api/network/api'),
+  saveAPIConfig: (input: { enabled: boolean; key?: string }) => request<{ enabled: boolean; keyConfigured: boolean }>('/api/network/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
+  apiLogs: () => request<Array<{ id: number; endpoint: string; model: string; status: number; latencyMs: number; inputTokens: number; outputTokens: number; totalTokens: number; tokensPerSecond: number; error?: string; createdAt: string }>>('/api/network/api/logs'),
   installFFmpeg: () => request<RuntimeEngine>('/api/runtime/ffmpeg', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }),
   installComfy: (path: string, action: 'install' | 'update') => request<RuntimeEngine>('/api/runtime/comfyui', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, action }) }),
   startComfy: (path: string, port: number) => request<RuntimeEngine>('/api/runtime/comfyui/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, port }) }),
@@ -53,4 +67,5 @@ export const api = {
   removeRoot: (id: string) => request(`/api/storage/roots?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
   migrate: (from: string, to: string) => request<{ models: number }>('/api/storage/migrate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to }) }),
   deleteModel: (id: string, deleteFiles: boolean) => request(`/api/models/${encodeURIComponent(id)}${deleteFiles ? '?deleteFiles=true' : ''}`, { method: 'DELETE' }),
+  setModelAlias: (id: string, alias: string) => request<ModelManifest>(`/api/models/${encodeURIComponent(id)}/alias`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ alias }) }),
 }

@@ -1,0 +1,48 @@
+<template>
+  <div class="page monitor-page">
+    <a-page-header title="硬件监控" sub-title="观察模型加载、推理和磁盘活动" />
+    <a-alert type="info" show-icon message="实时采样" description="数据每 2 秒刷新一次，页面保留最近 2 分钟。GPU 详细指标需要 NVIDIA 驱动和 nvidia-smi，Apple Silicon 使用统一内存统计。" />
+    <a-card title="设备硬件信息" class="hardware-card"><a-descriptions bordered size="small" :column="2"><a-descriptions-item label="系统">{{ hardware.os || host.os || '—' }} / {{ hardware.arch || host.arch || '—' }}</a-descriptions-item><a-descriptions-item label="CPU">{{ host.cpu || '—' }} · {{ hardware.cpuCores || '—' }} 核心</a-descriptions-item><a-descriptions-item label="内存">{{ hardware.unifiedMemoryGB || host.memoryGB || '—' }} GB{{ hardware.unifiedMemory ? '（统一内存）' : '' }}</a-descriptions-item><a-descriptions-item label="硬盘">{{ hardware.diskTotalGB ? `${hardware.diskTotalGB.toFixed(1)} GB` : '—' }} 总容量 · {{ hardware.diskFreeGB ? `${hardware.diskFreeGB.toFixed(1)} GB` : '—' }} 可用</a-descriptions-item><a-descriptions-item label="GPU"><span v-for="(gpu,index) in hardware.gpus" :key="gpu.name">{{ index ? '、' : '' }}{{ gpu.name }} · {{ gpu.memoryTotalMB ? `${(gpu.memoryTotalMB / 1024).toFixed(1)} GB` : '共享内存' }}</span><span v-if="!hardware.gpus.length">未读取到 GPU</span></a-descriptions-item><a-descriptions-item label="硬件能力">{{ host.capabilities?.join('、') || '—' }}</a-descriptions-item></a-descriptions></a-card>
+    <a-row :gutter="16" class="metric-grid">
+      <a-col :xs="24" :md="12"><a-card title="CPU 使用率"><div class="metric-value">{{ current.cpu.toFixed(1) }}<small>%</small></div><line-chart :values="history.map(item => item.cpu)" :color="colors.cpu" /></a-card></a-col>
+      <a-col :xs="24" :md="12"><a-card title="内存使用率"><div class="metric-value">{{ current.memory.toFixed(1) }}<small>%</small></div><div class="metric-detail">{{ formatMB(current.memoryUsedMB) }} / {{ formatMB(current.memoryTotalMB) }}</div><line-chart :values="history.map(item => item.memory)" :color="colors.memory" /></a-card></a-col>
+      <a-col :xs="24" :md="12"><a-card title="磁盘读取"><div class="metric-value">{{ current.diskReadMBps.toFixed(1) }}<small> MB/s</small></div><line-chart :values="history.map(item => item.diskReadMBps)" :color="colors.read" /></a-card></a-col>
+      <a-col :xs="24" :md="12"><a-card title="磁盘写入"><div class="metric-value">{{ current.diskWriteMBps.toFixed(1) }}<small> MB/s</small></div><line-chart :values="history.map(item => item.diskWriteMBps)" :color="colors.write" /></a-card></a-col>
+      <a-col :xs="24" :md="12"><a-card title="CPU / 系统温度"><div class="metric-value">{{ current.temperatureAvailable ? `${current.cpuTemperature.toFixed(1)}°C` : '—' }}</div><div class="metric-detail">{{ current.temperatureAvailable ? '系统可用温度传感器' : '当前系统未提供 CPU 温度传感器' }}</div><line-chart :values="history.map(item => item.temperatureAvailable ? item.cpuTemperature : 0)" :color="colors.temperature" /></a-card></a-col>
+      <a-col :xs="24" :md="12"><a-card title="风扇转速"><div class="metric-value">{{ current.fanAvailable ? `${current.fanRPM.toFixed(0)} RPM` : '—' }}</div><div class="metric-detail">{{ current.fanAvailable ? '系统传感器数据' : '当前设备未提供风扇转速' }}</div><line-chart :values="history.map(item => item.fanAvailable ? item.fanRPM : 0)" :color="colors.fan" /></a-card></a-col>
+    </a-row>
+    <a-card title="GPU 与显存" style="margin-top:16px">
+      <a-empty v-if="!current.gpus.length" description="暂未读取到 GPU 利用率，当前系统可能使用统一内存或未安装 NVIDIA 监控工具" />
+      <a-row v-else :gutter="16"><a-col v-for="gpu in current.gpus" :key="gpu.name" :xs="24" :lg="12"><div class="gpu-header"><strong>{{ gpu.name }}</strong></div><div class="gpu-metrics"><div class="gpu-metric"><span>GPU 利用率</span><strong>{{ gpu.util.toFixed(1) }}%</strong><a-progress :percent="gpu.util" :show-info="false" stroke-linecap="round" /><line-chart :values="gpuHistory(gpu.name)" :color="colors.gpu" /></div><div class="gpu-metric"><span>{{ gpu.memoryTotalMB ? '显存使用' : '统一内存' }}</span><strong>{{ gpu.memoryTotalMB ? `${formatMB(gpu.memoryUsedMB)} / ${formatMB(gpu.memoryTotalMB)}` : '与系统内存共享' }}</strong><line-chart :values="gpuMemoryHistory(gpu.name)" :color="colors.memory" /></div><div class="gpu-metric"><span>显卡温度</span><strong>{{ gpu.temperature > 0 ? `${gpu.temperature.toFixed(1)}℃` : '—' }}</strong><line-chart :values="gpuTemperatureHistory(gpu.name)" :color="colors.temperature" /></div></div></a-col></a-row>
+    </a-card>
+    <a-card title="模型服务" style="margin-top:16px"><a-space wrap><a-tag :color="llamaRunning ? 'green' : 'default'">{{ llamaRunning ? 'llama-server 运行中' : 'llama-server 未启动' }}</a-tag><a-statistic title="累计输入 token" :value="metric('llamacpp:prompt_tokens_total')" /><a-statistic title="累计输出 token" :value="metric('llamacpp:tokens_predicted_total')" /><a-statistic title="生成速度" :value="generationSpeed" suffix=" token/s" :precision="1" /></a-space></a-card>
+    <a-card title="采样信息" style="margin-top:16px"><a-descriptions size="small" :column="2"><a-descriptions-item label="最后采样">{{ current.timestamp ? new Date(current.timestamp).toLocaleTimeString() : '等待中' }}</a-descriptions-item><a-descriptions-item label="采样点">{{ history.length }}</a-descriptions-item><a-descriptions-item label="说明">磁盘速度和 Apple GPU 利用率受系统权限与驱动支持影响</a-descriptions-item></a-descriptions></a-card>
+  </div>
+</template>
+<script setup lang="ts">
+import { computed, h, onMounted, onUnmounted, ref } from 'vue'
+import { api } from '../../services/api'
+import type { Host } from '../../types/api'
+
+type GPU={name:string;util:number;memoryUsedMB:number;memoryTotalMB:number;temperature:number}
+type Sample={timestamp:string;cpu:number;memory:number;memoryUsedMB:number;memoryTotalMB:number;diskReadMBps:number;diskWriteMBps:number;gpus:GPU[];cpuTemperature:number;temperatureAvailable:boolean;fanRPM:number;fanAvailable:boolean}
+const blank=():Sample=>({timestamp:'',cpu:0,memory:0,memoryUsedMB:0,memoryTotalMB:0,diskReadMBps:0,diskWriteMBps:0,gpus:[],cpuTemperature:0,temperatureAvailable:false,fanRPM:0,fanAvailable:false})
+const current=ref<Sample>(blank()); const history=ref<Sample[]>([]); const host=ref<Host>({os:'',arch:'',capabilities:[],runtimes:[]}); const hardware=ref<any>({gpus:[]}); let timer:number|undefined
+const llamaRunning=ref(false); const llamaMetrics=ref<Record<string,number>>({})
+const colors={cpu:'#6d9cff',memory:'#9b83ff',read:'#42c6a5',write:'#f2a65a',gpu:'#6dc8ff',temperature:'#ef7d8b',fan:'#d2a85a'}
+const LineChart=(props:{values:number[];color:string})=>{const width=420,height=92,pad=6,values=props.values.length?props.values:[0],max=Math.max(...values,1),min=Math.min(...values,0),range=Math.max(max-min,1);const points=values.map((v,i)=>`${pad+(width-pad*2)*(i/Math.max(values.length-1,1))},${height-pad-(height-pad*2)*(v-min)/range}`).join(' ');return h('svg',{class:'line-chart',viewBox:`0 0 ${width} ${height}`,preserveAspectRatio:'none'},[h('path',{d:`M ${points}`,fill:'none',stroke:props.color,'stroke-width':'3','stroke-linecap':'round','stroke-linejoin':'round'})])}
+function formatMB(value:number){if(!value)return '—';return value>=1024?`${(value/1024).toFixed(1)} GB`:`${Math.round(value)} MB`}
+function gpuHistory(name:string){return history.value.map(item=>item.gpus.find(gpu=>gpu.name===name)?.util||0)}
+function gpuMemoryHistory(name:string){return history.value.map(item=>{const gpu=item.gpus.find(gpu=>gpu.name===name);return gpu&&gpu.memoryTotalMB?gpu.memoryUsedMB/gpu.memoryTotalMB*100:0})}
+function gpuTemperatureHistory(name:string){return history.value.map(item=>item.gpus.find(gpu=>gpu.name===name)?.temperature||0)}
+const generationSpeed=computed(()=>{const seconds=llamaMetrics.value['llamacpp:tokens_predicted_seconds_total']||0;return seconds>0?metric('llamacpp:tokens_predicted_total')/seconds:0})
+function metric(name:string){return Math.round(llamaMetrics.value[name]||0)}
+async function sample(){try{const [result,status,metrics]=await Promise.all([api.monitor(),api.llamaStatus(),api.llamaMetrics().catch(()=>({}))]);current.value=result;history.value=[...history.value,result].slice(-60);llamaRunning.value=status.running;llamaMetrics.value=metrics}catch{/* keep the last sample visible */}}
+onMounted(()=>{sample();Promise.all([api.host(),api.hardware()]).then(([result,info])=>{host.value=result;hardware.value=info}).catch(()=>{});timer=window.setInterval(sample,2000)})
+onUnmounted(()=>{if(timer)window.clearInterval(timer)})
+</script>
+<style scoped>
+.hardware-card{margin-top:16px}
+.gpu-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.gpu-metric{padding:14px;border:1px solid var(--theme-border);border-radius:10px;background:color-mix(in srgb,var(--theme-bg) 45%,var(--theme-surface));color:var(--theme-muted)}.gpu-metric span{display:block;font-size:13px}.gpu-metric strong{display:block;margin-top:7px;color:var(--theme-text);font-size:20px}.gpu-metric .line-chart{height:68px;margin-top:12px}.gpu-metric :deep(.ant-progress){margin-top:10px}@media (max-width: 900px){.gpu-metrics{grid-template-columns:1fr}}
+.monitor-page{max-width:1280px}.metric-grid{margin-top:16px;row-gap:16px}.metric-value{font-size:32px;font-weight:650;color:var(--theme-text)}.metric-value small{font-size:14px;font-weight:500;color:var(--theme-muted);margin-left:5px}.metric-detail{color:var(--theme-muted);font-size:13px;margin-top:4px}.line-chart{display:block;width:100%;height:92px;margin-top:18px;overflow:visible;background:linear-gradient(to bottom,transparent 49%,var(--theme-border) 50%,transparent 51%)}.gpu-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;color:var(--theme-text)}.monitor-page :deep(.ant-card){height:100%}.monitor-page :deep(.ant-progress-bg){background:var(--theme-accent)}
+</style>

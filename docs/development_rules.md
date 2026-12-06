@@ -48,6 +48,7 @@
 - 每次实际改动记录到根目录 `CHANGELOG.md`。
 - 设计决策和稳定经验沉淀到 `docs/`。
 - 不提交模型权重、下载缓存、运行日志和本地数据库。
+- 版本号统一维护在 `internal/version/version.go`，使用语义化版本号。发布时执行 `scripts/release.sh`，脚本自动递增补丁版本、更新 `CHANGELOG.md`、运行检查、提交当前分支并创建和推送 `v*` tag。GitHub Actions 监听 tag 后负责构建和发布跨平台产物。
 
 ## 首版实现约定
 
