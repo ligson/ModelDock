@@ -4,11 +4,11 @@
       <template #action><a-button size="small" @click="load">重试</a-button></template>
     </a-alert>
     <a-spin :spinning="loading && !loaded">
-      <a-row :gutter="16"><a-col v-for="item in metrics" :key="item.label" :xs="24" :md="8"><a-card size="small"><a-statistic :title="item.label" :value="item.value" /><a-typography-text type="secondary">{{ item.detail }}</a-typography-text></a-card></a-col></a-row>
+      <a-row :gutter="16" class="home-metric-row"><a-col v-for="item in metrics" :key="item.label" :xs="24" :md="8"><a-card size="small"><a-statistic :title="item.label" :value="item.value" /><a-typography-text type="secondary">{{ item.detail }}</a-typography-text></a-card></a-col></a-row>
       <a-divider orientation="left">硬件推荐</a-divider>
-      <a-row :gutter="16"><a-col v-for="item in recommendations.slice(0,6)" :key="item.model.id" :xs="24" :lg="8"><a-card size="small"><template #title><span>{{ item.model.name }}</span><a v-if="sourceURL(item.model.source,item.model.id)" class="model-source-link" :href="sourceURL(item.model.source,item.model.id)" target="_blank" rel="noreferrer" title="打开模型社区来源"><LinkOutlined /></a></template><a-card-meta :description="item.reason" /><a-tag class="card-tag">{{ item.status }}</a-tag></a-card></a-col><a-empty v-if="loaded && !recommendations.length" description="导入模型后显示推荐" /></a-row>
+      <a-row :gutter="16" class="home-card-row"><a-col v-for="item in recommendations.slice(0,6)" :key="item.model.id" :xs="24" :lg="8"><a-card size="small"><template #title><span>{{ item.model.name }}</span><a v-if="sourceURL(item.model.source,item.model.id)" class="model-source-link" :href="sourceURL(item.model.source,item.model.id)" target="_blank" rel="noreferrer" title="打开模型社区来源"><LinkOutlined /></a></template><a-card-meta :description="item.reason" /><a-tag class="card-tag">{{ item.status }}</a-tag></a-card></a-col><a-empty v-if="loaded && !recommendations.length" description="导入模型后显示推荐" /></a-row>
       <a-divider orientation="left">热门模型</a-divider>
-      <a-row :gutter="16"><a-col v-for="item in catalog" :key="item.id" :xs="24" :md="8"><a-card size="small"><template #title><span>{{ item.name }}</span><a v-if="sourceURL(item.source,item.id)" class="model-source-link" :href="sourceURL(item.source,item.id)" target="_blank" rel="noreferrer" title="打开模型社区来源"><LinkOutlined /></a></template><a-tag>{{ item.category }}</a-tag><p>{{ item.description }}</p></a-card></a-col></a-row>
+      <a-row :gutter="16" class="home-card-row"><a-col v-for="item in catalog" :key="item.id" :xs="24" :md="8"><a-card size="small"><template #title><span>{{ item.name }}</span><a v-if="sourceURL(item.source,item.id)" class="model-source-link" :href="sourceURL(item.source,item.id)" target="_blank" rel="noreferrer" title="打开模型社区来源"><LinkOutlined /></a></template><a-tag>{{ item.category }}</a-tag><p>{{ item.description }}</p></a-card></a-col></a-row>
     </a-spin>
   </div>
 </template>
@@ -38,4 +38,5 @@ onMounted(load)
 </script>
 <style scoped>
 .home-error { margin-bottom: 16px; }
+.home-metric-row :deep(.ant-col),.home-card-row :deep(.ant-col){display:flex;min-width:0}.home-metric-row :deep(.ant-card),.home-card-row :deep(.ant-card){width:100%;height:100%}.home-card-row :deep(.ant-card-head-title){min-width:0;white-space:normal;overflow-wrap:anywhere}.home-card-row :deep(.ant-card-body){min-height:132px}.home-card-row :deep(.ant-card-meta-description){min-height:48px;line-height:1.6;overflow-wrap:anywhere}
 </style>

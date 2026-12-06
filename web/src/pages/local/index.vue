@@ -22,4 +22,5 @@ onMounted(load)
 .page :deep(.local-model-card .ant-card-head-title) { min-width: 0; overflow-wrap: anywhere; }
 .page :deep(.local-model-card .ant-card-body) { min-width: 0; }
 .page :deep(.local-model-card .path) { overflow-wrap: anywhere; word-break: break-word; }
+.page :deep(.local-model-card .model-card-actions .ant-space) { width:100%; }
 </style>

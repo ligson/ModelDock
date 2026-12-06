@@ -31,6 +31,7 @@ type Release struct {
 	Name        string    `json:"name"`
 	HTMLURL     string    `json:"htmlURL"`
 	PublishedAt time.Time `json:"publishedAt"`
+	Body        string    `json:"body"`
 	Current     string    `json:"current"`
 	Update      bool      `json:"updateAvailable"`
 	Platform    string    `json:"platform"`
@@ -50,6 +51,7 @@ type githubRelease struct {
 	Name        string `json:"name"`
 	HTMLURL     string `json:"html_url"`
 	PublishedAt string `json:"published_at"`
+	Body        string `json:"body"`
 	Assets      []struct {
 		Name               string `json:"name"`
 		BrowserDownloadURL string `json:"browser_download_url"`
@@ -72,7 +74,12 @@ func Check(ctx context.Context, client *http.Client, current string, desktop boo
 		return Release{}, fmt.Errorf("读取 ModelDock GitHub Release 失败: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		resp.Body.Close()
+		return checkReleasePage(ctx, client, current, desktop)
+	}
 	if resp.StatusCode/100 != 2 {
+		resp.Body.Close()
 		return Release{}, fmt.Errorf("读取 ModelDock GitHub Release 失败: %s", resp.Status)
 	}
 	var raw githubRelease
@@ -81,7 +88,7 @@ func Check(ctx context.Context, client *http.Client, current string, desktop boo
 	}
 	latest := strings.TrimPrefix(strings.TrimSpace(raw.TagName), "v")
 	published, _ := time.Parse(time.RFC3339, raw.PublishedAt)
-	result := Release{TagName: raw.TagName, Name: raw.Name, HTMLURL: raw.HTMLURL, PublishedAt: published, Current: current, Update: compare(latest, strings.TrimPrefix(current, "v")) > 0, Platform: stdruntime.GOOS + "/" + stdruntime.GOARCH}
+	result := Release{TagName: raw.TagName, Name: raw.Name, Body: raw.Body, HTMLURL: raw.HTMLURL, PublishedAt: published, Current: current, Update: compare(latest, strings.TrimPrefix(current, "v")) > 0, Platform: stdruntime.GOOS + "/" + stdruntime.GOARCH}
 	for _, item := range raw.Assets {
 		asset := Asset{Name: item.Name, DownloadURL: item.BrowserDownloadURL, Size: item.Size}
 		lower := strings.ToLower(item.Name)
@@ -102,6 +109,102 @@ func Check(ctx context.Context, client *http.Client, current string, desktop boo
 		result.Desktop = result.Service
 	}
 	return result, nil
+}
+
+func checkReleasePage(ctx context.Context, client *http.Client, current string, desktop bool) (Release, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://github.com/ligson/ModelDock/releases/latest", nil)
+	if err != nil {
+		return Release{}, err
+	}
+	req.Header.Set("User-Agent", "ModelDock/"+current)
+	resp, err := client.Do(req)
+	if err != nil {
+		return Release{}, fmt.Errorf("读取 ModelDock Release 页面失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 || resp.Request == nil || resp.Request.URL == nil {
+		return Release{}, fmt.Errorf("读取 ModelDock Release 页面失败: %s", resp.Status)
+	}
+	path := strings.Trim(resp.Request.URL.Path, "/")
+	parts := strings.Split(path, "/")
+	if len(parts) == 0 || parts[len(parts)-1] == "" {
+		return Release{}, fmt.Errorf("无法从 GitHub Release 页面确定版本")
+	}
+	tag := parts[len(parts)-1]
+	result := releaseFromTag(tag, current, desktop)
+	result.Body = fetchChangelogBody(ctx, client, tag)
+	return result, nil
+}
+
+func fetchChangelogBody(ctx context.Context, client *http.Client, tag string) string {
+	url := "https://raw.githubusercontent.com/ligson/ModelDock/" + tag + "/CHANGELOG.md"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "ModelDock/"+tag)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(string(body), "\n")
+	start := -1
+	for index, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "## "+tag) {
+			start = index + 1
+			break
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	end := len(lines)
+	for index := start; index < len(lines); index++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[index]), "## ") {
+			end = index
+			break
+		}
+	}
+	return strings.TrimSpace(strings.Join(lines[start:end], "\n"))
+}
+
+func releaseFromTag(tag, current string, desktop bool) Release {
+	tag = strings.TrimSpace(tag)
+	assetName := platformAssetName(tag, desktop)
+	asset := Asset{Name: assetName, DownloadURL: "https://github.com/ligson/ModelDock/releases/download/" + tag + "/" + assetName}
+	result := Release{TagName: tag, Name: "ModelDock " + tag, HTMLURL: "https://github.com/ligson/ModelDock/releases/tag/" + tag, Current: current, Update: compare(strings.TrimPrefix(tag, "v"), strings.TrimPrefix(current, "v")) > 0, Platform: stdruntime.GOOS + "/" + stdruntime.GOARCH}
+	if desktop {
+		result.Desktop = asset
+	} else {
+		result.Service = asset
+	}
+	return result
+}
+
+func platformAssetName(tag string, desktop bool) string {
+	platform := stdruntime.GOOS
+	arch := stdruntime.GOARCH
+	if platform == "darwin" {
+		if desktop {
+			return fmt.Sprintf("modeldock-desktop-%s-darwin-%s.dmg", tag, arch)
+		}
+		return fmt.Sprintf("modeldock-%s-darwin-%s.tar.gz", tag, arch)
+	}
+	if platform == "windows" {
+		if desktop {
+			return fmt.Sprintf("modeldock-desktop-%s-windows-amd64.zip", tag)
+		}
+		return fmt.Sprintf("modeldock-%s-windows-amd64.tar.gz", tag)
+	}
+	return fmt.Sprintf("modeldock-%s-linux-%s.tar.gz", tag, arch)
 }
 
 func Download(ctx context.Context, client *http.Client, release Release, kind string) (DownloadResult, error) {

@@ -1,13 +1,6 @@
 <template>
   <div class="page runtime-page">
     <a-page-header title="运行时设置" sub-title="管理 ModelDock 使用的本地推理引擎" />
-    <a-card class="app-update-card" title="ModelDock 更新" :loading="appUpdateLoading">
-      <template #extra><a-tag :color="appUpdate?.updateAvailable ? 'blue' : 'green'">{{ appUpdate?.updateAvailable ? '有新版本' : '已是最新' }}</a-tag></template>
-      <div class="app-update-summary"><span>当前版本 {{ appUpdate ? `v${appUpdate.current.replace(/^v/, '')}` : '检查中' }}</span><span v-if="appUpdate">最新版本 v{{ appUpdate.tagName.replace(/^v/, '') }}</span><span v-if="appUpdate">{{ appUpdate.platform }}</span></div>
-      <a-typography-text type="secondary">ModelDock 会从 GitHub Release 检查当前平台的更新包。下载完成后请退出当前程序，再替换文件并重新启动。</a-typography-text>
-      <a-space wrap class="app-update-actions"><a-button :loading="appUpdateLoading" @click="checkAppUpdate">检查更新</a-button><a-button v-if="appUpdate?.updateAvailable" type="primary" :loading="appUpdateDownloading" @click="downloadAppUpdate">下载更新包</a-button><a-button v-if="appUpdate?.htmlURL" type="link" :href="appUpdate.htmlURL" target="_blank">查看 Release</a-button></a-space>
-      <a-alert v-if="downloadedUpdatePath" type="success" show-icon :message="`更新包已下载：${downloadedUpdatePath}`" description="关闭 ModelDock 后替换当前程序。" />
-    </a-card>
     <a-tabs v-model:active-key="section" class="runtime-tabs"><a-tab-pane key="llama" tab="llama.cpp" /><a-tab-pane key="ollama" tab="Ollama" /><a-tab-pane key="comfy" tab="ComfyUI" /><a-tab-pane key="media" tab="媒体封装" /><a-tab-pane key="other" tab="其它运行时" /></a-tabs>
     <a-card v-if="section === 'llama'" title="llama.cpp" :loading="loading">
       <template #extra><a-button :loading="scanning" @click="scan"><ReloadOutlined />扫描 PATH</a-button></template>
@@ -114,7 +107,7 @@ import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { ReloadOutlined } from '@ant-design/icons-vue'
 import { api } from '../../services/api'
-import type { AppUpdateRelease, RuntimeEngine } from '../../types/api'
+import type { RuntimeEngine } from '../../types/api'
 import OllamaSettings from '../ollama/index.vue'
 
 const engine = ref<RuntimeEngine>()
@@ -168,24 +161,12 @@ const comfyInstallError = ref('')
 const logOpen = ref(false)
 const logPath = ref('')
 const logContent = ref('')
-const appUpdate = ref<AppUpdateRelease>()
-const appUpdateLoading = ref(false)
-const appUpdateDownloading = ref(false)
-const downloadedUpdatePath = ref('')
 
 async function load() {
   loading.value = true
   try { const [result, runtimeDirectory] = await Promise.all([api.runtimeEngines(), api.runtime()]); engines.value = result.engines; engine.value = result.engines.find(item => item.name === 'llama.cpp'); ffmpegPath.value = result.engines.find(item => item.name === 'ffmpeg')?.path || ''; if (engine.value) { path.value = engine.value.path || ''; mode.value = engine.value.mode || 'cuda'; apiPort.value = engine.value.apiPort || 8686; contextSize.value = engine.value.contextSize || engine.value.recommendedContext || 4096; gpuLayers.value = engine.value.gpuLayers ?? engine.value.recommendedGpuLayers ?? 99; maxTokens.value = engine.value.maxTokens || 2048; flashAttention.value = engine.value.flashAttention ?? true; threads.value = engine.value.threads || 0; threadsBatch.value = engine.value.threadsBatch || 0; batchSize.value = engine.value.batchSize || 2048; ubatchSize.value = engine.value.ubatchSize || 512; parallel.value = engine.value.parallel ?? -1; continuousBatching.value = engine.value.continuousBatching ?? true; mmap.value = engine.value.mmap ?? true; mlock.value = engine.value.mlock ?? false; numa.value = engine.value.numa || 'none'; ropeScaling.value = engine.value.ropeScaling || 'none'; ropeScale.value = engine.value.ropeScale || ''; ropeFreqBase.value = engine.value.ropeFreqBase || ''; ropeFreqScale.value = engine.value.ropeFreqScale || ''; cacheTypeK.value = engine.value.cacheTypeK || 'auto'; cacheTypeV.value = engine.value.cacheTypeV || 'auto'; seed.value = engine.value.seed || ''; threadsHttp.value = engine.value.threadsHttp || 0; keep.value = engine.value.keep || 0; noKvOffload.value = engine.value.noKvOffload ?? false; splitMode.value = engine.value.splitMode || 'auto'; tensorSplit.value = engine.value.tensorSplit || ''; mainGpu.value = engine.value.mainGpu ?? -1 }; if (comfyEngine.value) { comfyPath.value = comfyEngine.value.path || ''; comfyMode.value = comfyEngine.value.mode || 'external'; comfyPort.value = comfyEngine.value.apiPort || 8188; comfyAutoUpdate.value = comfyEngine.value.autoUpdate || false; if (comfyMode.value === 'managed' && !comfyPath.value) comfyPath.value = `${runtimeDirectory.root}/comfyui` } }
   catch (error) { message.error(error instanceof Error ? error.message : '读取运行时配置失败') }
   finally { loading.value = false }
-}
-async function checkAppUpdate() {
-  appUpdateLoading.value = true
-  try { appUpdate.value = await api.appUpdateCheck() } catch (error) { message.warning(error instanceof Error ? error.message : '检查 ModelDock 更新失败') } finally { appUpdateLoading.value = false }
-}
-async function downloadAppUpdate() {
-  appUpdateDownloading.value = true
-  try { const result = await api.appUpdateDownload(); downloadedUpdatePath.value = result.path; message.success('ModelDock 更新包已下载') } catch (error) { message.error(error instanceof Error ? error.message : '下载 ModelDock 更新失败') } finally { appUpdateDownloading.value = false }
 }
 async function scan() { scanning.value = true; try { await load(); message.success('已重新扫描 PATH 和运行时目录') } finally { scanning.value = false } }
 async function save() { saving.value = true; try { const result = await api.saveRuntimeEngine({ path: path.value, ffmpegPath: ffmpegPath.value, mode: mode.value, apiPort: apiPort.value, contextSize: contextSize.value, gpuLayers: gpuLayers.value, maxTokens: maxTokens.value, flashAttention: flashAttention.value, threads: threads.value, threadsBatch: threadsBatch.value, batchSize: batchSize.value, ubatchSize: ubatchSize.value, parallel: parallel.value, continuousBatching: continuousBatching.value, mmap: mmap.value, mlock: mlock.value, numa: numa.value, ropeScaling: ropeScaling.value, ropeScale: ropeScale.value, ropeFreqBase: ropeFreqBase.value, ropeFreqScale: ropeFreqScale.value, cacheTypeK: cacheTypeK.value, cacheTypeV: cacheTypeV.value, seed: seed.value, threadsHttp: threadsHttp.value, keep: keep.value, noKvOffload: noKvOffload.value, splitMode: splitMode.value, tensorSplit: tensorSplit.value, mainGpu: mainGpu.value, comfyPath: comfyPath.value, comfyMode: comfyMode.value, comfyPort: comfyPort.value, comfyAutoUpdate: comfyAutoUpdate.value }); engines.value = result.engines; engine.value = result.engines.find(item => item.name === 'llama.cpp'); message.success('运行时配置已保存') } catch (error) { message.error(error instanceof Error ? error.message : '保存运行时配置失败') } finally { saving.value = false } }
@@ -233,14 +214,10 @@ async function startComfy() {
 async function viewComfyLog() {
   try { const log = await api.comfyLog(); logPath.value = log.path; logContent.value = log.content; logOpen.value = true } catch (error) { message.error(error instanceof Error ? error.message : '读取 ComfyUI 日志失败') }
 }
-onMounted(() => { load(); checkAppUpdate() })
+onMounted(load)
 </script>
 <style scoped>
 .runtime-page { max-width: 960px; }
-.app-update-card { margin-bottom: 16px; }
-.app-update-summary { display: flex; flex-wrap: wrap; gap: 18px; margin-bottom: 10px; color: var(--theme-text); font-weight: 600; }
-.app-update-actions { margin-top: 16px; }
-.app-update-card :deep(.ant-alert) { margin-top: 16px; }
 .runtime-path { word-break: break-all; }
 .comfy-actions { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--theme-border); }
 .comfy-actions :deep(.ant-btn) { margin-bottom: 4px; }

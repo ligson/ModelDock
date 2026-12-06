@@ -130,6 +130,14 @@ macOS/Linux 开发环境可以使用：
 
 桌面启动器会编译并启动本地 ModelDock 服务，自动选择空闲端口，关闭窗口时同步停止服务。
 
+macOS 从浏览器下载的未公证应用可能被 Gatekeeper 拦截并提示“应用已损坏，无法打开”。首次使用时，在 Finder 中右键点击 `ModelDock.app`，选择“打开”，再确认打开。也可以在终端移除下载隔离标记：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/ModelDock.app
+```
+
+正式分发需要使用 Apple Developer 证书签名并完成 notarization 公证。
+
 ## 本地 API
 
 启动 llama-server 后，在“本地 API”页面查看 Base URL 和 API Key。默认地址类似：

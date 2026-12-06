@@ -18,6 +18,7 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
 )
 
 func main() {
@@ -35,7 +36,7 @@ func main() {
 	defer server.Process.Kill()
 	waitForHealth(addr)
 	target, _ := url.Parse("http://" + addr)
-	err := wails.Run(&options.App{Title: "ModelDock " + version.Tag(), Width: 1440, Height: 960, MinWidth: 1100, MinHeight: 720, BackgroundColour: options.NewRGB(15, 23, 42), AssetServer: &assetserver.Options{Handler: httputil.NewSingleHostReverseProxy(target)}, OnShutdown: func(ctx context.Context) { _ = server.Process.Kill() }})
+	err := wails.Run(&options.App{Title: "ModelDock " + version.Tag(), Width: 1440, Height: 960, MinWidth: 1100, MinHeight: 720, BackgroundColour: options.NewRGB(15, 23, 42), Mac: &mac.Options{TitleBar: mac.TitleBarHidden()}, CSSDragProperty: "--wails-draggable", CSSDragValue: "drag", AssetServer: &assetserver.Options{Handler: httputil.NewSingleHostReverseProxy(target)}, OnShutdown: func(ctx context.Context) { _ = server.Process.Kill() }})
 	if err != nil {
 		panic(err)
 	}
