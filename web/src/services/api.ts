@@ -40,6 +40,7 @@ export const api = {
   apiConfig: () => request<{ enabled: boolean; keyConfigured: boolean }>('/api/network/api'),
   saveAPIConfig: (input: { enabled: boolean; key?: string }) => request<{ enabled: boolean; keyConfigured: boolean }>('/api/network/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
   apiLogs: () => request<Array<{ id: number; endpoint: string; model: string; status: number; latencyMs: number; inputTokens: number; outputTokens: number; totalTokens: number; tokensPerSecond: number; error?: string; createdAt: string }>>('/api/network/api/logs'),
+  apiSummary: () => request<{ totalCalls: number; todayCalls: number; totalTokens: number; todayTokens: number; averageLatencyMs: number; todayAverageLatencyMs: number; days: Array<{ date: string; calls: number; inputTokens: number; outputTokens: number; totalTokens: number }> }>('/api/network/api/summary'),
   installFFmpeg: () => request<RuntimeEngine>('/api/runtime/ffmpeg', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }),
   installComfy: (path: string, action: 'install' | 'update') => request<RuntimeEngine>('/api/runtime/comfyui', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, action }) }),
   startComfy: (path: string, port: number) => request<RuntimeEngine>('/api/runtime/comfyui/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, port }) }),

@@ -178,6 +178,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/network/proxy/test", s.networkProxyTest)
 	mux.HandleFunc("/api/network/api", s.networkAPI)
 	mux.HandleFunc("/api/network/api/logs", s.networkAPILogs)
+	mux.HandleFunc("/api/network/api/summary", s.networkAPISummary)
 	mux.HandleFunc("/api/generate", s.generate)
 	mux.HandleFunc("/api/generate/jobs/", s.generationJob)
 	mux.HandleFunc("/api/uploads", s.upload)
@@ -295,6 +296,19 @@ func (s *Server) networkAPILogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, logs)
+}
+
+func (s *Server) networkAPISummary(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	summary, err := s.DB.APICallSummary(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, summary)
 }
 
 type openAIModel struct {

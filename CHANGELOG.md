@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.4 - 2026-12-06
+
+### Changes
+
+- 修复 macOS DMG 在 GitHub Actions runner 上的打包参数；增加累计调用次数、今日调用次数、平均耗时和最近七天 Token/调用趋势统计。
+
+
 ## v0.1.3 - 2026-12-06
 
 ### Changes
@@ -15,6 +22,7 @@
 - macOS 桌面版发布产物改为带 ModelDock 图标的 `.app` 和 `.dmg`，避免用户直接看到命令行可执行文件。
 - Windows 桌面版使用 GUI 子系统构建并嵌入 ModelDock 图标，双击启动时不再弹出命令行窗口。
 - GitHub Release 发布任务会自动读取对应版本的 CHANGELOG 正文作为发布说明，不再只显示自动生成的提交摘要。
+- Token 统计增加累计/今日调用次数、平均耗时和最近七天的 token 与调用次数趋势图，汇总数据持久化在 SQLite。
 
 ## v0.1.2 - 2026-12-06
 

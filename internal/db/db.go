@@ -195,6 +195,50 @@ func (d *DB) APICallLogs(ctx context.Context, limit int) ([]APICallLog, error) {
 	return out, rows.Err()
 }
 
+type APICallDay struct {
+	Date         string `json:"date"`
+	Calls        int64  `json:"calls"`
+	InputTokens  int64  `json:"inputTokens"`
+	OutputTokens int64  `json:"outputTokens"`
+	TotalTokens  int64  `json:"totalTokens"`
+}
+
+func (d *DB) APICallSummary(ctx context.Context) (map[string]any, error) {
+	today := time.Now().UTC().Format("2006-01-02")
+	var totalCalls, todayCalls, totalTokens, todayTokens int64
+	var averageLatency, todayAverageLatency float64
+	err := d.SQL.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(total_tokens),0), COALESCE(AVG(latency_ms),0), COALESCE(SUM(CASE WHEN substr(created_at,1,10)=? THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN substr(created_at,1,10)=? THEN total_tokens ELSE 0 END),0), COALESCE(AVG(CASE WHEN substr(created_at,1,10)=? THEN latency_ms END),0) FROM api_call_logs`, today, today, today).Scan(&totalCalls, &totalTokens, &averageLatency, &todayCalls, &todayTokens, &todayAverageLatency)
+	if err != nil {
+		return nil, err
+	}
+	start := time.Now().UTC().AddDate(0, 0, -6).Format("2006-01-02")
+	rows, err := d.SQL.QueryContext(ctx, `SELECT substr(created_at,1,10), COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(total_tokens),0) FROM api_call_logs WHERE substr(created_at,1,10)>=? GROUP BY substr(created_at,1,10) ORDER BY substr(created_at,1,10)`, start)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byDate := map[string]APICallDay{}
+	for rows.Next() {
+		var day APICallDay
+		if err := rows.Scan(&day.Date, &day.Calls, &day.InputTokens, &day.OutputTokens, &day.TotalTokens); err != nil {
+			return nil, err
+		}
+		byDate[day.Date] = day
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	days := make([]APICallDay, 0, 7)
+	base := time.Now().UTC().AddDate(0, 0, -6)
+	for index := 0; index < 7; index++ {
+		date := base.AddDate(0, 0, index).Format("2006-01-02")
+		day := byDate[date]
+		day.Date = date
+		days = append(days, day)
+	}
+	return map[string]any{"totalCalls": totalCalls, "todayCalls": todayCalls, "totalTokens": totalTokens, "todayTokens": todayTokens, "averageLatencyMs": averageLatency, "todayAverageLatencyMs": todayAverageLatency, "days": days}, nil
+}
+
 type VideoBatchRecord struct{ ID, Status, Payload string }
 
 func (d *DB) SaveVideoBatch(ctx context.Context, id, status, payload string) error {
