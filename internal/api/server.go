@@ -33,6 +33,7 @@ import (
 	"github.com/modeldock/modeldock/internal/recommend"
 	"github.com/modeldock/modeldock/internal/runtime"
 	"github.com/modeldock/modeldock/internal/source"
+	appupdate "github.com/modeldock/modeldock/internal/update"
 	"github.com/modeldock/modeldock/internal/version"
 )
 
@@ -192,6 +193,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/runtime/llama/metrics", s.llamaRuntimeMetrics)
 	mux.HandleFunc("/api/runtime/llama/token-summary", s.llamaTokenSummary)
 	mux.HandleFunc("/api/runtime/llama/update", s.updateLlamaRuntime)
+	mux.HandleFunc("/api/app/update/check", s.checkAppUpdate)
+	mux.HandleFunc("/api/app/update/download", s.downloadAppUpdate)
 	mux.HandleFunc("/api/runtime/ffmpeg", s.installFFmpeg)
 	mux.HandleFunc("/api/runtime/comfyui", s.comfyUI)
 	mux.HandleFunc("/api/runtime/comfyui/prepare", s.prepareComfyUI)
@@ -2802,6 +2805,58 @@ func (s *Server) updateLlamaRuntime(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = os.Setenv("MODELDOCK_LLAMA_CPP_PATH", result.Path)
 	writeJSON(w, map[string]any{"message": "llama.cpp 已从官方 GitHub Release 更新", "tag": result.Tag, "asset": result.Asset, "path": result.Path})
+}
+
+func (s *Server) checkAppUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	desktop := os.Getenv("MODELDOCK_DESKTOP") == "1"
+	release, err := appupdate.Check(ctx, source.NewHTTPClient(30*time.Second), version.Value, desktop)
+	if err != nil {
+		http.Error(w, "检查 ModelDock 更新失败："+err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, release)
+}
+
+func (s *Server) downloadAppUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var input struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil && err != io.EOF {
+		http.Error(w, "更新请求格式不正确", http.StatusBadRequest)
+		return
+	}
+	desktop := os.Getenv("MODELDOCK_DESKTOP") == "1"
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	defer cancel()
+	release, err := appupdate.Check(ctx, source.NewHTTPClient(30*time.Second), version.Value, desktop)
+	if err != nil {
+		http.Error(w, "检查 ModelDock 更新失败："+err.Error(), http.StatusBadGateway)
+		return
+	}
+	kind := strings.TrimSpace(input.Kind)
+	if kind == "" {
+		if desktop {
+			kind = "desktop"
+		} else {
+			kind = "service"
+		}
+	}
+	result, err := appupdate.Download(ctx, source.NewHTTPClient(0), release, kind)
+	if err != nil {
+		http.Error(w, "下载 ModelDock 更新失败："+err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]any{"message": "更新包已下载，请关闭当前程序后替换并重新启动", "path": result.Path, "asset": result.Asset.Name, "kind": result.Kind, "tag": result.Release.TagName})
 }
 
 func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {

@@ -15,3 +15,5 @@ export interface RuntimeEngines { engines: RuntimeEngine[] }
 export interface OllamaModel { id: string; name: string; source: string; downloads?: number; tags?: string[] }
 export interface OllamaStatus { baseURL: string; connected: boolean; models: OllamaModel[]; error?: string }
 export interface ProxyConfig { mode: 'system' | 'manual' | 'direct' | string; url: string; effective: string }
+export interface AppUpdateAsset { name: string; downloadURL: string; size: number; sha256?: string }
+export interface AppUpdateRelease { tagName: string; name: string; htmlURL: string; publishedAt: string; current: string; updateAvailable: boolean; platform: string; desktopAsset: AppUpdateAsset; serviceAsset: AppUpdateAsset }

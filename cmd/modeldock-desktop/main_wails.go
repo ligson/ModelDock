@@ -27,6 +27,7 @@ func main() {
 		serverPath = filepath.Join(filepath.Dir(os.Args[0]), "modeldock")
 	}
 	server := exec.Command(serverPath, "serve", "--addr", addr)
+	server.Env = append(os.Environ(), "MODELDOCK_DESKTOP=1")
 	server.Stdout, server.Stderr = os.Stdout, os.Stderr
 	if err := server.Start(); err != nil {
 		panic(fmt.Errorf("启动 ModelDock 服务失败: %w", err))

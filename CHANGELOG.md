@@ -5,6 +5,8 @@
 ### Changes
 
 - 修复 GitHub Actions macOS runner 配置，使用当前支持的 macOS 15 arm64 和 Intel 构建节点，并增强发版脚本的 npm 路径兼容性。
+- 升级 GitHub Actions 到 Node 24 兼容版本，减少 Node 20、punycode 和旧 URL 解析依赖警告。
+- 增加 ModelDock 版本检查和更新下载入口，从 GitHub Release 对比当前平台版本并下载对应的桌面端或服务端更新包。
 
 
 ## v0.1.1 - 2026-12-06

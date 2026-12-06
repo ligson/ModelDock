@@ -1,4 +1,4 @@
-import type { CatalogItem, Host, ModelManifest, OllamaStatus, ProxyConfig, Recommendation, RuntimeDirectory, RuntimeEngine, RuntimeEngines, RuntimePlan, StorageRoot, Task, TaskEvent } from '../types/api'
+import type { AppUpdateRelease, CatalogItem, Host, ModelManifest, OllamaStatus, ProxyConfig, Recommendation, RuntimeDirectory, RuntimeEngine, RuntimeEngines, RuntimePlan, StorageRoot, Task, TaskEvent } from '../types/api'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
@@ -35,6 +35,8 @@ export const api = {
   llamaMetrics: () => request<Record<string, number>>('/api/runtime/llama/metrics'),
   llamaTokenSummary: () => request<Record<string, number>>('/api/runtime/llama/token-summary'),
   updateLlama: () => request<{ message: string; output: string }>('/api/runtime/llama/update', { method: 'POST' }),
+  appUpdateCheck: () => request<AppUpdateRelease>('/api/app/update/check'),
+  appUpdateDownload: (kind?: 'desktop' | 'service') => request<{ message: string; path: string; asset: string; kind: string; tag: string }>('/api/app/update/download', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind }) }),
   apiConfig: () => request<{ enabled: boolean; keyConfigured: boolean }>('/api/network/api'),
   saveAPIConfig: (input: { enabled: boolean; key?: string }) => request<{ enabled: boolean; keyConfigured: boolean }>('/api/network/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
   apiLogs: () => request<Array<{ id: number; endpoint: string; model: string; status: number; latencyMs: number; inputTokens: number; outputTokens: number; totalTokens: number; tokensPerSecond: number; error?: string; createdAt: string }>>('/api/network/api/logs'),

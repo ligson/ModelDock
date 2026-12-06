@@ -37,8 +37,8 @@ jobs:
           - goos: windows
             goarch: amd64
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
       - name: Build service binary
@@ -56,7 +56,7 @@ jobs:
           tar -czf "dist/modeldock-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" \
             -C dist "modeldock-${{ matrix.goos }}-${{ matrix.goarch }}${suffix}"
           rm "dist/modeldock-${{ matrix.goos }}-${{ matrix.goarch }}${suffix}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: service-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/modeldock-*
@@ -73,12 +73,12 @@ jobs:
           - arch: amd64
             runner: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
       - name: Build frontend
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -100,7 +100,7 @@ jobs:
             -o "$PACKAGE_DIR/modeldock-desktop" ./cmd/modeldock-desktop
           tar -czf "dist/modeldock-desktop-${VERSION}-darwin-${{ matrix.arch }}.tar.gz" \
             -C dist "modeldock-desktop-${VERSION}-darwin-${{ matrix.arch }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: desktop-darwin-${{ matrix.arch }}
           path: dist/modeldock-desktop-*.tar.gz
@@ -109,11 +109,11 @@ jobs:
     name: Build Windows desktop
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -133,7 +133,7 @@ jobs:
           go build -trimpath -ldflags $ldflags -o "$packageDir/modeldock.exe" ./cmd/modeldock
           go build -trimpath -tags "wails production" -ldflags $ldflags -o "$packageDir/modeldock-desktop.exe" ./cmd/modeldock-desktop
           Compress-Archive -Path $packageDir -DestinationPath "dist/modeldock-desktop-$version-windows-amd64.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: desktop-windows-amd64
           path: dist/modeldock-desktop-*.zip
@@ -143,7 +143,7 @@ jobs:
     needs: [build-service, build-macos-desktop, build-windows-desktop]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: artifacts
           merge-multiple: true
