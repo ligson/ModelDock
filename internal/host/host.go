@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/modeldock/modeldock/internal/bgexec"
 )
 
 type Runtime struct {
@@ -104,20 +106,20 @@ func Detect(ctx context.Context) Capability {
 			c.Capabilities = replaceCapability(c.Capabilities, "cuda", "cuda "+version)
 		}
 	}
-	if out, e := exec.CommandContext(ctx, "sysctl", "-n", "hw.memsize").Output(); e == nil {
+	if out, e := bgexec.CommandContext(ctx, "sysctl", "-n", "hw.memsize").Output(); e == nil {
 		if n, e := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64); e == nil {
 			c.MemoryGB = n / (1024 * 1024 * 1024)
 		}
 	}
 	if c.MemoryGB == 0 {
-		if out, e := exec.CommandContext(ctx, "sh", "-c", "awk '/MemTotal/ {print $2}' /proc/meminfo").Output(); e == nil {
+		if out, e := bgexec.CommandContext(ctx, "sh", "-c", "awk '/MemTotal/ {print $2}' /proc/meminfo").Output(); e == nil {
 			if n, e := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64); e == nil {
 				c.MemoryGB = n / (1024 * 1024)
 			}
 		}
 	}
 	if c.CPU == "" {
-		if out, e := exec.CommandContext(ctx, "uname", "-p").Output(); e == nil {
+		if out, e := bgexec.CommandContext(ctx, "uname", "-p").Output(); e == nil {
 			c.CPU = strings.TrimSpace(string(out))
 		}
 	}
@@ -141,7 +143,7 @@ func executablePath(value string) (string, error) {
 }
 
 func windowsValue(ctx context.Context, expression string) string {
-	out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", expression).Output()
+	out, err := bgexec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", expression).Output()
 	if err != nil {
 		return ""
 	}
@@ -158,7 +160,7 @@ func windowsMemoryGB(ctx context.Context) uint64 {
 }
 
 func windowsGPUs(ctx context.Context) []GPU {
-	if out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits").Output(); err == nil {
+	if out, err := bgexec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits").Output(); err == nil {
 		var gpus []GPU
 		for _, line := range strings.Split(string(out), "\n") {
 			parts := strings.Split(strings.TrimSpace(line), ",")
@@ -197,7 +199,7 @@ func windowsGPUs(ctx context.Context) []GPU {
 }
 
 func nvidiaCUDAVersion(ctx context.Context) string {
-	out, err := exec.CommandContext(ctx, "nvidia-smi").Output()
+	out, err := bgexec.CommandContext(ctx, "nvidia-smi").Output()
 	if err != nil {
 		return ""
 	}

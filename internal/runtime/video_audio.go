@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/modeldock/modeldock/internal/bgexec"
 )
 
 // PrepareVideoAudio removes the model's uncontrolled audio and, when a scene
@@ -61,7 +63,7 @@ func synthesizeChinese(ctx context.Context, text, output string) error {
 		return err
 	}
 	voice := "Ting-Ting"
-	if _, err := exec.CommandContext(ctx, say, "-v", voice, "-o", output, text).CombinedOutput(); err != nil {
+	if _, err := bgexec.CommandContext(ctx, say, "-v", voice, "-o", output, text).CombinedOutput(); err != nil {
 		return fmt.Errorf("系统中文语音不可用：%w", err)
 	}
 	return nil
@@ -98,7 +100,7 @@ func extractNarration(prompt string) string {
 }
 
 func run(ctx context.Context, command string, args ...string) error {
-	if output, err := exec.CommandContext(ctx, command, args...).CombinedOutput(); err != nil {
+	if output, err := bgexec.CommandContext(ctx, command, args...).CombinedOutput(); err != nil {
 		detail := strings.TrimSpace(string(output))
 		if detail == "" {
 			detail = err.Error()

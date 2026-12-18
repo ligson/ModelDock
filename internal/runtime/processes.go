@@ -3,10 +3,11 @@ package runtime
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/modeldock/modeldock/internal/bgexec"
 )
 
 type ProcessInfo struct {
@@ -20,7 +21,7 @@ func OrphanProcesses() ([]ProcessInfo, error) {
 	if runtime.GOOS == "windows" {
 		return windowsProcesses()
 	}
-	out, err := exec.Command("ps", "-axo", "pid=,comm=,args=").Output()
+	out, err := bgexec.Command("ps", "-axo", "pid=,comm=,args=").Output()
 	if err != nil {
 		return nil, fmt.Errorf("读取后台运行时失败：%w", err)
 	}
@@ -62,9 +63,9 @@ func StopProcess(pid int) error {
 		return fmt.Errorf("只能停止 ModelDock 识别的模型运行时进程")
 	}
 	if runtime.GOOS == "windows" {
-		return exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F").Run()
+		return bgexec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F").Run()
 	}
-	return exec.Command("kill", "-TERM", strconv.Itoa(pid)).Run()
+	return bgexec.Command("kill", "-TERM", strconv.Itoa(pid)).Run()
 }
 
 func isManagedRuntimeCommand(command string) bool {
@@ -79,7 +80,7 @@ func isManagedRuntimeCommand(command string) bool {
 }
 
 func windowsProcesses() ([]ProcessInfo, error) {
-	out, err := exec.Command("powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,Name,CommandLine | ConvertTo-Csv -NoTypeInformation").Output()
+	out, err := bgexec.Command("powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,Name,CommandLine | ConvertTo-Csv -NoTypeInformation").Output()
 	if err != nil {
 		return nil, fmt.Errorf("读取 Windows 后台运行时失败：%w", err)
 	}

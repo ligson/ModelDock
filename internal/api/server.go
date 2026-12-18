@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/modeldock/modeldock/internal/bgexec"
 	"github.com/modeldock/modeldock/internal/catalog"
 	"github.com/modeldock/modeldock/internal/convert"
 	"github.com/modeldock/modeldock/internal/db"
@@ -825,7 +826,7 @@ func stopComfyProcess(port int) error {
 		return nil
 	}
 	if stdruntime.GOOS == "windows" {
-		out, err := exec.Command("cmd", "/c", "netstat -ano -p tcp").Output()
+		out, err := bgexec.Command("cmd", "/c", "netstat -ano -p tcp").Output()
 		if err != nil {
 			return fmt.Errorf("无法查找 ComfyUI 进程：%w", err)
 		}
@@ -838,12 +839,12 @@ func stopComfyProcess(port int) error {
 			}
 		}
 		for pid := range pids {
-			if err := exec.Command("taskkill", "/PID", pid, "/T", "/F").Run(); err != nil {
+			if err := bgexec.Command("taskkill", "/PID", pid, "/T", "/F").Run(); err != nil {
 				return fmt.Errorf("无法停止 ComfyUI 进程：%w", err)
 			}
 		}
 	} else {
-		if err := exec.Command("sh", "-c", fmt.Sprintf("lsof -ti tcp:%d | xargs -r kill", port)).Run(); err != nil {
+		if err := bgexec.Command("sh", "-c", fmt.Sprintf("lsof -ti tcp:%d | xargs -r kill", port)).Run(); err != nil {
 			return fmt.Errorf("无法停止 ComfyUI 进程：%w", err)
 		}
 	}
@@ -1076,7 +1077,7 @@ func startComfyProcess(root string, port int, managed bool) error {
 			}
 		}
 	}
-	cmd := exec.Command(python, "main.py", "--listen", "127.0.0.1", "--port", fmt.Sprint(port))
+	cmd := bgexec.Command(python, "main.py", "--listen", "127.0.0.1", "--port", fmt.Sprint(port))
 	cmd.Dir, cmd.Stdout, cmd.Stderr = root, logFile, logFile
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("启动 ComfyUI 失败：%w", err)
@@ -1092,7 +1093,7 @@ func startComfyProcess(root string, port int, managed bool) error {
 }
 
 func comfyTorchCUDA(python string) bool {
-	out, err := exec.Command(python, "-c", "import torch; print('1' if torch.cuda.is_available() else '0')").Output()
+	out, err := bgexec.Command(python, "-c", "import torch; print('1' if torch.cuda.is_available() else '0')").Output()
 	return err == nil && strings.TrimSpace(string(out)) == "1"
 }
 
@@ -1105,7 +1106,7 @@ func comfyVenvPython(root string) string {
 
 func runComfyCommand(logFile *os.File, command string, args ...string) error {
 	_, _ = fmt.Fprintf(logFile, "\n[%s] ModelDock 自动执行：%s %s\n", time.Now().UTC().Format(time.RFC3339), command, strings.Join(args, " "))
-	cmd := exec.Command(command, args...)
+	cmd := bgexec.Command(command, args...)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	return cmd.Run()
 }
@@ -2021,30 +2022,33 @@ func (s *Server) manifest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !in.InspectOnly {
-		if e = s.DB.SaveModel(r.Context(), m); e != nil {
-			http.Error(w, e.Error(), 500)
-			return
-		}
+	if in.InspectOnly {
+		writeJSON(w, struct {
+			model.Manifest
+			GGUF []ggufGroup `json:"ggufGroups"`
+		}{m, ggufGroups(m.Files)})
+		return
+	}
+	if e = s.DB.SaveModel(r.Context(), m); e != nil {
+		http.Error(w, e.Error(), 500)
+		return
 	}
 	writeJSON(w, m)
 }
 
 func selectGGUFQuantization(m model.Manifest, quantization string, includeMMProj bool) (model.Manifest, error) {
-	if m.Format != "gguf" {
-		return m, fmt.Errorf("所选仓库不是 GGUF 格式，无法按量化版本下载")
-	}
 	quant := strings.ToLower(strings.TrimSpace(quantization))
-	selected := make([]model.File, 0, 1)
-	for _, file := range m.Files {
-		name := strings.ToLower(filepath.Base(file.Path))
-		if ggufFileMatchesQuantization(name, quant) && !strings.Contains(name, "mmproj") {
-			selected = append(selected, file)
+	var selected []model.File
+	for _, group := range ggufGroups(m.Files) {
+		if strings.EqualFold(group.Quant, quant) {
+			selected = group.files
+			break
 		}
 	}
-	if len(selected) != 1 {
-		return m, fmt.Errorf("仓库中没有唯一匹配的 GGUF 量化文件，请重新选择版本")
+	if len(selected) == 0 {
+		return m, fmt.Errorf("没有找到完整且唯一的 GGUF 量化版本，请重新选择")
 	}
+	m.Format = "gguf"
 	if includeMMProj {
 		var projection *model.File
 		for i := range m.Files {
@@ -2070,19 +2074,6 @@ func selectGGUFQuantization(m model.Manifest, quantization string, includeMMProj
 	m.ID = m.ID + "-gguf-" + strings.ToLower(quant)
 	m.Name = m.Name + " · " + strings.ToUpper(quantization)
 	return m, nil
-}
-
-func ggufFileMatchesQuantization(name, quant string) bool {
-	name = strings.TrimSuffix(strings.ToLower(name), ".gguf")
-	quant = strings.ToLower(strings.TrimSpace(quant))
-	if quant == "" || !strings.HasSuffix(name, quant) {
-		return false
-	}
-	if len(name) == len(quant) {
-		return true
-	}
-	separator := name[len(name)-len(quant)-1]
-	return separator == '.' || separator == '-' || separator == '_'
 }
 
 func (s *Server) detectHost(ctx context.Context) host.Capability {
@@ -2789,7 +2780,7 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	filters = append(filters, fmt.Sprintf("[%s]copy[v];[%s]anull[a]", videoLabel, audioLabel))
 	args = append(args, "-filter_complex", strings.Join(filters, ";"), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", outPath)
-	if output, runErr := exec.CommandContext(ctx, engine.Path, args...).CombinedOutput(); runErr != nil {
+	if output, runErr := bgexec.CommandContext(ctx, engine.Path, args...).CombinedOutput(); runErr != nil {
 		// xfade is optional: if an unusual input rejects it, retry with the
 		// normalized concat filter so the task still produces a playable file.
 		fallbackFilters := make([]string, 0, len(paths)+1)
@@ -2809,7 +2800,7 @@ func (s *Server) composeMedia(w http.ResponseWriter, r *http.Request) {
 		fallbackFilters = append(fallbackFilters, fmt.Sprintf("%sconcat=n=%d:v=1:a=1[v][a]", labels.String(), len(paths)))
 		fallbackArgs := append([]string{}, inputArgs...)
 		fallbackArgs = append(fallbackArgs, "-filter_complex", strings.Join(fallbackFilters, ";"), "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", outPath)
-		if fallback, fallbackErr := exec.CommandContext(ctx, engine.Path, fallbackArgs...).CombinedOutput(); fallbackErr != nil {
+		if fallback, fallbackErr := bgexec.CommandContext(ctx, engine.Path, fallbackArgs...).CombinedOutput(); fallbackErr != nil {
 			detail := strings.TrimSpace(string(fallback))
 			if detail == "" {
 				detail = strings.TrimSpace(string(output))
@@ -2885,7 +2876,7 @@ func mediaDuration(path string) float64 {
 	if err != nil {
 		probe = "/opt/homebrew/bin/ffprobe"
 	}
-	out, err := exec.Command(probe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
+	out, err := bgexec.Command(probe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
 	if err != nil {
 		return 0
 	}
@@ -3570,7 +3561,7 @@ func discoverFFmpegEngine(configured string) runtimeEngine {
 			continue
 		}
 		version := ""
-		if out, e := exec.Command(candidate, "-version").Output(); e == nil {
+		if out, e := bgexec.Command(candidate, "-version").Output(); e == nil {
 			lines := strings.SplitN(string(out), "\n", 2)
 			version = strings.TrimSpace(lines[0])
 		}
@@ -3616,7 +3607,7 @@ func (s *Server) installFFmpeg(w http.ResponseWriter, r *http.Request) {
 				}
 				command, args = "sudo", []string{"-n", "apt-get", "update"}
 			}
-			if out, err := exec.CommandContext(ctx, command, args...).CombinedOutput(); err != nil {
+			if out, err := bgexec.CommandContext(ctx, command, args...).CombinedOutput(); err != nil {
 				http.Error(w, fmt.Sprintf("更新软件源失败：%s", strings.TrimSpace(string(out))), http.StatusBadGateway)
 				return
 			}
@@ -3634,7 +3625,7 @@ func (s *Server) installFFmpeg(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	out, err := exec.CommandContext(ctx, command, args...).CombinedOutput()
+	out, err := bgexec.CommandContext(ctx, command, args...).CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
@@ -3747,7 +3738,7 @@ func discoverLlamaEngine(configured, root string) runtimeEngine {
 			continue
 		}
 		e.Installed, e.Path, e.Source = true, p, "已配置"
-		if out, err := exec.Command(p, "--version").CombinedOutput(); err == nil {
+		if out, err := bgexec.Command(p, "--version").CombinedOutput(); err == nil {
 			e.Version = strings.TrimSpace(string(out))
 			if len(e.Version) > 120 {
 				e.Version = e.Version[:120]

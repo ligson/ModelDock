@@ -1,7 +1,7 @@
 <template>
   <a-layout class="app-shell">
     <a-layout-sider :collapsed="collapsed" breakpoint="lg" :collapsed-width="72" theme="dark">
-      <div class="brand"><span class="brand-mark">M</span><span v-if="!collapsed">ModelDock</span></div>
+      <div class="brand"><img class="brand-mark" src="/modeldock-icon.svg" :alt="collapsed ? 'ModelDock' : ''" draggable="false" /><span v-if="!collapsed">ModelDock</span></div>
       <a-menu :selected-keys="[activeKey]" :open-keys="openKeys" theme="dark" mode="inline" @click="select" @open-change="updateOpenKeys">
         <template v-for="group in groups" :key="group.key">
           <a-menu-item v-if="group.item" :key="group.item.key"><template #icon><component :is="group.item.icon" /></template>{{ group.item.label }}</a-menu-item>
@@ -13,10 +13,15 @@
         </template>
       </a-menu>
     </a-layout-sider>
-    <a-layout><a-layout-header class="topbar"><a-space><a-button type="text" class="topbar-toggle" @click="collapsed = !collapsed" aria-label="收缩或展开侧栏"><MenuOutlined /></a-button><span class="topbar-title">{{ title }}</span></a-space><a-tag color="green">本地服务</a-tag></a-layout-header><a-layout-content class="content"><slot /></a-layout-content></a-layout>
+    <a-layout><a-layout-header class="topbar"><a-space><a-button type="text" class="topbar-toggle" @click="collapsed = !collapsed" aria-label="收缩或展开侧栏"><MenuOutlined /></a-button><span class="topbar-title">{{ title }}</span></a-space><div class="topbar-actions">
+      <a-tag color="green">本地服务</a-tag>
+      <WindowControls v-if="windowsDesktop" :runtime="windowsDesktop" />
+    </div></a-layout-header><a-layout-content class="content"><slot /></a-layout-content></a-layout>
   </a-layout>
 </template>
 <script setup lang="ts">
+import WindowControls from './WindowControls.vue'
+import { windowsDesktop } from '../services/desktop'
 import { computed, ref, watch } from 'vue'
 import { AppstoreOutlined, CloudDownloadOutlined, DatabaseOutlined, ExperimentOutlined, HomeOutlined, SettingOutlined, BgColorsOutlined, MenuOutlined, ToolOutlined, VideoCameraOutlined, ReadOutlined, GlobalOutlined, ApiOutlined, DashboardOutlined, CloudSyncOutlined } from '@ant-design/icons-vue'
 const props = defineProps<{ activeKey: string }>()

@@ -1,4 +1,4 @@
-export interface ModelManifest { id: string; name: string; alias?: string; source: string; format: string; task?: string[]; parameters?: string; quantization?: string; localPath?: string; available: boolean; managed: boolean; sizeBytes?: number; files: ModelFile[] }
+export interface ModelManifest { ggufGroups?: Array<{ quantization: string; path: string; sizeBytes: number; parts: number }>; id: string; name: string; alias?: string; source: string; format: string; task?: string[]; parameters?: string; quantization?: string; localPath?: string; available: boolean; managed: boolean; sizeBytes?: number; files: ModelFile[] }
 export interface ModelFile { path: string; url?: string; size?: number; sha256?: string }
 export interface ConversionJob { id: string; modelId: string; status: string; target: string; quantization?: string; outputModelId?: string; outputPath?: string; error?: string; createdAt: string; updatedAt: string }
 export interface Task { id: string; modelId: string; modelName?: string; status: string; bytesTotal: number; bytesDone: number; currentFile?: string; error?: string; speedBps?: number; etaSeconds?: number }

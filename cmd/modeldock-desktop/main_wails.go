@@ -10,10 +10,11 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"time"
 
+	"github.com/modeldock/modeldock/internal/bgexec"
 	"github.com/modeldock/modeldock/internal/version"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -27,7 +28,7 @@ func main() {
 	if serverPath == "" {
 		serverPath = filepath.Join(filepath.Dir(os.Args[0]), "modeldock")
 	}
-	server := exec.Command(serverPath, "serve", "--addr", addr)
+	server := bgexec.Command(serverPath, "serve", "--addr", addr)
 	server.Env = append(os.Environ(), "MODELDOCK_DESKTOP=1")
 	server.Stdout, server.Stderr = os.Stdout, os.Stderr
 	if err := server.Start(); err != nil {
@@ -36,7 +37,16 @@ func main() {
 	defer server.Process.Kill()
 	waitForHealth(addr)
 	target, _ := url.Parse("http://" + addr + "?desktop=1")
-	err := wails.Run(&options.App{Title: "ModelDock " + version.Tag(), Width: 1180, Height: 760, MinWidth: 960, MinHeight: 620, BackgroundColour: options.NewRGB(15, 23, 42), Mac: &mac.Options{TitleBar: mac.TitleBarHidden()}, CSSDragProperty: "--wails-draggable", CSSDragValue: "drag", AssetServer: &assetserver.Options{Handler: httputil.NewSingleHostReverseProxy(target)}, OnShutdown: func(ctx context.Context) { _ = server.Process.Kill() }})
+	err := wails.Run(&options.App{
+		Title:     "ModelDock " + version.Tag(),
+		Frameless: runtime.GOOS == "windows",
+		Width:     1180, Height: 760, MinWidth: 960, MinHeight: 620,
+		BackgroundColour: options.NewRGB(15, 23, 42),
+		Mac:              &mac.Options{TitleBar: mac.TitleBarHidden()},
+		CSSDragProperty:  "--wails-draggable", CSSDragValue: "drag",
+		AssetServer: &assetserver.Options{Handler: httputil.NewSingleHostReverseProxy(target)},
+		OnShutdown:  func(ctx context.Context) { _ = server.Process.Kill() },
+	})
 	if err != nil {
 		panic(err)
 	}

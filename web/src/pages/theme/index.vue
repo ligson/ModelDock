@@ -14,7 +14,6 @@ import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 type ThemeKey = 'light' | 'dark' | 'ink' | 'vermilion' | 'celadon' | 'bamboo'
 const themes: Array<{ key: ThemeKey; name: string; description: string }> = [{ key:'light', name:'晨光浅色', description:'清爽、明亮的工作区' }, { key:'dark', name:'夜航暗色', description:'低亮度，适合长时间使用' }, { key:'ink', name:'水墨', description:'黑白灰与朱砂点缀' }, { key:'vermilion', name:'朱砂', description:'暖白底色与东方红' }, { key:'celadon', name:'青瓷', description:'青绿色与温润灰白' }, { key:'bamboo', name:'竹影', description:'竹青与宣纸色' }]
-const current = ref<ThemeKey>((localStorage.getItem('modeldock-theme') as ThemeKey) || 'light')
+const current = ref<ThemeKey>((document.documentElement.dataset.theme as ThemeKey) || 'light')
 function apply(theme: ThemeKey) { current.value = theme; document.documentElement.dataset.theme = theme; localStorage.setItem('modeldock-theme', theme); message.success(`已切换为${themes.find(item=>item.key===theme)?.name}`) }
-document.documentElement.dataset.theme = current.value
 </script>

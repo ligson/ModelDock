@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/modeldock/modeldock/internal/bgexec"
 )
 
 type Result struct {
@@ -73,7 +75,7 @@ func ConvertSafeTensors(ctx context.Context, sourceDir, runtimePath, pythonPath,
 }
 
 func run(ctx context.Context, program string, args ...string) error {
-	cmd := exec.CommandContext(ctx, program, args...)
+	cmd := bgexec.CommandContext(ctx, program, args...)
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err != nil {

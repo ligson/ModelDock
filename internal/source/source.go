@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/modeldock/modeldock/internal/bgexec"
 	"github.com/modeldock/modeldock/internal/model"
 )
 
@@ -131,7 +131,7 @@ func configuredProxy() *url.URL {
 	}
 	// Windows browsers commonly store the user proxy here while the Go process
 	// has no proxy environment variables. Read only the explicit ProxyServer.
-	out, err := exec.Command("reg", "query", `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`, "/v", "ProxyServer").Output()
+	out, err := bgexec.Command("reg", "query", `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`, "/v", "ProxyServer").Output()
 	if err != nil {
 		return nil
 	}
@@ -151,7 +151,7 @@ func configuredProxy() *url.URL {
 }
 
 func macOSSystemProxy() *url.URL {
-	out, err := exec.Command("scutil", "--proxy").Output()
+	out, err := bgexec.Command("scutil", "--proxy").Output()
 	if err != nil {
 		return nil
 	}

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/modeldock/modeldock/internal/bgexec"
 	"github.com/modeldock/modeldock/internal/model"
 )
 
@@ -298,7 +299,7 @@ func startLlamaServerLocked(ctx context.Context, key, server, modelPath, mmproj 
 		layers := envInt("MODELDOCK_LLAMA_GPU_LAYERS", 99)
 		args = append(args, "--n-gpu-layers", strconv.Itoa(layers))
 	}
-	cmd := exec.Command(server, args...)
+	cmd := bgexec.Command(server, args...)
 	stderr := &bytes.Buffer{}
 	cmd.Stderr = stderr
 	if err = cmd.Start(); err != nil {

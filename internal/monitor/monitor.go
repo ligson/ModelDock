@@ -2,13 +2,14 @@ package monitor
 
 import (
 	"context"
-	"github.com/modeldock/modeldock/internal/host"
-	"os/exec"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/modeldock/modeldock/internal/bgexec"
+	"github.com/modeldock/modeldock/internal/host"
 )
 
 type GPU struct {
@@ -85,7 +86,7 @@ func SampleNow(ctx context.Context) Sample {
 }
 
 func command(ctx context.Context, name string, args ...string) string {
-	out, err := exec.CommandContext(ctx, name, args...).Output()
+	out, err := bgexec.CommandContext(ctx, name, args...).Output()
 	if err != nil {
 		return ""
 	}

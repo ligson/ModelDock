@@ -64,3 +64,23 @@ func TestSelectGGUFQuantizationRejectsMissingOrWrongFormat(t *testing.T) {
 		t.Fatal("expected missing quantization to be rejected")
 	}
 }
+
+func TestMixedGGUFShards(t *testing.T) {
+	first := model.File{Path: "Qwen4-AD-Q4_K_M-00001-of-00002.gguf", Size: 24496398624}
+	last := model.File{Path: "Qwen4-AD-Q4_K_M-00002-of-00002.gguf", Size: 14080315584}
+	archive := model.File{Path: "recompute/gguf/Qwen4-AD-Q4_K_M.gguf"}
+	m := model.Manifest{Format: "safetensors", Files: []model.File{{Path: "bf16/model.safetensors"}, archive, last, first, {Path: "mmproj-F16.gguf"}}}
+	groups := ggufGroups(m.Files)
+	if len(groups) != 1 || groups[0].Size != 38576714208 || groups[0].Parts != 2 {
+		t.Fatalf("preview: %+v", groups)
+	}
+	got, err := selectGGUFQuantization(m, "Q4_K_M", false)
+	if err != nil || got.Format != "gguf" || len(got.Files) != 2 || got.Files[0] != first || got.Files[1] != last {
+		t.Fatalf("selection: %+v %v", got, err)
+	}
+	for _, files := range [][]model.File{{first, archive}, {first, first}, {first, {Path: "other-Q4_K_M-00002-of-00002.gguf"}}, {first, {Path: "Qwen4-AD-Q4_K_M-00002-of-00003.gguf"}}} {
+		if len(ggufGroups(files)) != 0 {
+			t.Fatalf("unexpected group: %+v", files)
+		}
+	}
+}
