@@ -59,6 +59,9 @@
                   <span v-if="item.likes">收藏 {{ formatDownloads(item.likes) }}</span>
                   <span v-if="!item.downloads && !item.likes">暂无公开热度数据</span>
                 </div>
+                <a-alert v-if="warningFor(item)" type="warning" :message="warningFor(item)">
+                  <template #description><a-button size="small" @click="openRuntime">前往运行时设置</a-button></template>
+                </a-alert>
                 <a-typography-text type="secondary" class="compatibility-reason">{{ compatibility(item).reason }}</a-typography-text>
                 <a-space v-if="needsGGUF(item)" wrap><a-button size="small" :loading="variantLoading[item.id]" @click="findGGUF(item)">查找可运行的 GGUF 仓库</a-button><a-button size="small" @click="downloadSafeTensors(item)">下载 SafeTensors</a-button></a-space>
                 <a-button v-else-if="isSafeTensors(item)" type="primary" size="small" @click="downloadSafeTensors(item)">下载 SafeTensors</a-button>
@@ -86,7 +89,8 @@
 </template>
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
+import { openRuntime, runtimeWarning } from '../../utils/llama'
 import { LinkOutlined } from '@ant-design/icons-vue'
 import { api } from '../../services/api'
 import { sourceURL } from '../../utils/source'
@@ -107,6 +111,18 @@ function quantization(item: SearchItem) { return tags(item).find(tag => /^(?:iq)
 function isGGUF(item: SearchItem) { return item.format?.toLowerCase() === 'gguf' || tags(item).includes('gguf') || /gguf/i.test(item.id) }
 function sizeLabel(size?: number) { return size ? `${(size / 1024 ** 3).toFixed(2)} GB` : '大小未知' }
 function formatDownloads(value?: number) { if (!value) return '0'; if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`; if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`; return String(value) }
+function warningFor(item: SearchItem) {
+  if (!isGGUF(item) || isImageGeneration(item)) return ''
+  return runtimeWarning([item.id, item.name, ...(item.tags || [])].join(' '), host.value?.runtimes.find(r => r.name === 'llama.cpp')?.version)
+}
+function confirmRuntime(item: SearchItem) {
+  const warning = warningFor(item)
+  if (!warning) return true
+  return new Promise<boolean>(resolve => Modal.confirm({
+    title: '检查 llama.cpp 兼容性', content: warning, okText: '仍然下载', cancelText: '取消',
+    onOk: () => resolve(true), onCancel: () => resolve(false),
+  }))
+}
 function canDownload(item: SearchItem) { return ['本机可运行（估算）', '显存可容纳（估算）'].includes(compatibility(item).status) }
 function formatLabel(item: SearchItem) { const allTags = tags(item); if (isGGUF(item)) return `GGUF${quantization(item) ? ` · ${quantization(item)}` : ''}`; if (allTags.includes('safetensors') || item.format === 'safetensors') return 'SafeTensors'; if (allTags.includes('ollama')) return 'Ollama'; return '格式未确认' }
 function isSafeTensors(item: SearchItem) { return !isGGUF(item) && (tags(item).includes('safetensors') || item.format === 'safetensors') }
@@ -148,9 +164,9 @@ async function inspectVariant(item: SearchItem) {
   }
 }
 async function findGGUF(item: SearchItem) { variantLoading.value[item.id] = true; variantErrors.value[item.id] = ''; try { const found = await api.search('huggingface', `${item.id} GGUF`); const baseName = item.id.split('/').pop()?.toLowerCase() || ''; const candidates = found.filter(candidate => tags(candidate).includes('gguf') && (tags(candidate).some(tag => tag.toLowerCase() === `base_model:${item.id.toLowerCase()}`) || candidate.id.toLowerCase().includes(baseName) && /gguf/i.test(candidate.id))); candidates.sort((a, b) => Number(!tags(a).includes('q4_k_m')) - Number(!tags(b).includes('q4_k_m'))); variants.value[item.id] = candidates.slice(0, 5); if (!candidates.length) variantErrors.value[item.id] = '暂未找到与该模型对应的 GGUF 仓库；不要下载当前 SafeTensors 版本用于 llama.cpp。' } catch (cause) { variantErrors.value[item.id] = cause instanceof Error ? cause.message : '查找 GGUF 版本失败' } finally { variantLoading.value[item.id] = false } }
-async function downloadQuantized(item: SearchItem) { const quant = selectedQuant.value[item.id]; const option = inventories.value[item.id]?.files.find(file => file.quantization === quant); if (!option?.compatible) return; variantLoading.value[item.id] = true; try { const manifest = await api.manifest(item.source, item.id, quant, includeMmproj.value[item.id] === true); const task = await api.download(manifest.id); notice.value = `${item.name} · ${quant}${includeMmproj.value[item.id] ? ' + mmproj' : ''} 已加入下载任务`; message.success(`已创建下载任务：${task.id}`) } catch (cause) { message.error(cause instanceof Error ? cause.message : '创建下载任务失败') } finally { variantLoading.value[item.id] = false } }
+async function downloadQuantized(item: SearchItem) { const quant = selectedQuant.value[item.id]; const option = inventories.value[item.id]?.files.find(file => file.quantization === quant); if (!option?.compatible || !(await confirmRuntime(item))) return; variantLoading.value[item.id] = true; try { const manifest = await api.manifest(item.source, item.id, quant, includeMmproj.value[item.id] === true); const task = await api.download(manifest.id); notice.value = `${item.name} · ${quant}${includeMmproj.value[item.id] ? ' + mmproj' : ''} 已加入下载任务`; message.success(`已创建下载任务：${task.id}`) } catch (cause) { message.error(cause instanceof Error ? cause.message : '创建下载任务失败') } finally { variantLoading.value[item.id] = false } }
 async function downloadSafeTensors(item: SearchItem) { try { const manifest = await api.manifest(item.source, item.id); if (manifest.files.some(file => /\.gguf$/i.test(file.path)) || !manifest.files.some(file => /\.safetensors$/i.test(file.path))) { message.warning('仓库包含 GGUF 或缺少 SafeTensors 权重，已阻止整仓下载'); return }; const task = await api.download(manifest.id); notice.value = `${manifest.name}（SafeTensors）已加入下载任务。文本模型下载完成后，可在“本地模型”点击“转换为 GGUF”。图片/视频模型请使用 ComfyUI。`; message.success(`下载任务已创建：${task.id}`) } catch (cause) { message.error(cause instanceof Error ? cause.message : '创建 SafeTensors 下载任务失败') } }
-async function downloadModel(item: SearchItem) { try { if (!canDownload(item)) { message.warning('此仓库格式、运行时或硬件条件未确认，暂不创建下载任务'); return }; const quant = quantization(item); const manifest = await api.manifest(item.source, item.id, quant); const format = manifest.format.toLowerCase(); const task = await api.download(manifest.id); notice.value = `${manifest.name}（${quant || format.toUpperCase()}）已加入下载任务`; message.success(`下载任务已创建：${task.id}`) } catch (cause) { message.error(cause instanceof Error ? cause.message : '创建下载任务失败') } }
+async function downloadModel(item: SearchItem) { try { if (!canDownload(item)) { message.warning('此仓库格式、运行时或硬件条件未确认，暂不创建下载任务'); return }; if (!(await confirmRuntime(item))) return; const quant = quantization(item); const manifest = await api.manifest(item.source, item.id, quant); const format = manifest.format.toLowerCase(); const task = await api.download(manifest.id); notice.value = `${manifest.name}（${quant || format.toUpperCase()}）已加入下载任务`; message.success(`下载任务已创建：${task.id}`) } catch (cause) { message.error(cause instanceof Error ? cause.message : '创建下载任务失败') } }
 onMounted(async () => { try { const [detected, popular] = await Promise.all([api.host(), api.catalog()]); host.value = detected; catalog.value = popular; hardwareNotice.value = `已根据本机 ${detected.memoryGB || '未知'} GB 内存、${Math.max(0, ...(detected.gpus || []).map(item => item.memoryGB || 0)) || '未知'} GB 显存进行推荐` } catch { hardwareNotice.value = '暂时无法读取本机硬件，推荐结果仅供参考' } })
 </script>
 <style scoped>

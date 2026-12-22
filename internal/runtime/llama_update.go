@@ -7,131 +7,220 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	stdruntime "runtime"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/modeldock/modeldock/internal/host"
 )
 
 type LlamaRelease struct {
-	Tag   string
-	Asset string
-	Path  string
+	Version string
+	Tag     string
+	Asset   string
+	Path    string
 }
 
 type releaseAsset struct{ Name, URL, SHA256 string }
 
-func UpdateLlamaServer(ctx context.Context) (LlamaRelease, error) {
+const releaseBase = "https://github.com/ggml-org/llama.cpp/releases/download/"
+
+func releaseData(ctx context.Context, client *http.Client, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("读取 llama.cpp 发布信息失败 %s", resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+}
+
+func officialBuild(ctx context.Context, client *http.Client) (string, []releaseAsset, error) {
+	endpoint := "https://api.github.com/repos/ggml-org/llama.cpp/releases/"
+	target := "latest"
+	for range 2 {
+		body, err := releaseData(ctx, client, endpoint+target)
+		if err != nil {
+			return "", nil, err
+		}
+		var release struct {
+			Tag    string `json:"tag_name"`
+			Assets []struct{ Name, Digest string }
+		}
+		if err = json.Unmarshal(body, &release); err != nil {
+			return "", nil, err
+		}
+		if !regexp.MustCompile(`^(b[0-9]+|v[0-9]+\.[0-9]+\.[0-9]+)$`).MatchString(release.Tag) {
+			return "", nil, fmt.Errorf("无法确认官方版本号")
+		}
+		assets := []releaseAsset{}
+		pointer := false
+		for _, a := range release.Assets {
+			if a.Name == "nightly-tag.txt" {
+				pointer = true
+			}
+			if strings.HasPrefix(a.Digest, "sha256:") && len(a.Digest) == 71 {
+				assets = append(assets, releaseAsset{a.Name, releaseBase + release.Tag + "/" + a.Name, a.Digest[7:]})
+			}
+		}
+		if !pointer {
+			return release.Tag, assets, nil
+		}
+		tag, err := releaseData(ctx, client, releaseBase+release.Tag+"/nightly-tag.txt")
+		if err != nil {
+			return "", nil, err
+		}
+		build := strings.TrimSpace(string(tag))
+		if !regexp.MustCompile(`^b[0-9]+$`).MatchString(build) {
+			return "", nil, fmt.Errorf("官方构建编号无效")
+		}
+		target = "tags/" + build
+	}
+	return "", nil, fmt.Errorf("未找到正式版对应的构建")
+}
+
+func cudaLevel(v string) int {
+	major, minor, ok := strings.Cut(v, ".")
+	a, e := strconv.Atoi(major)
+	b, f := strconv.Atoi(minor)
+	if !ok || e != nil || f != nil {
+		return 0
+	}
+	return a*1000 + b
+}
+
+func choosePackages(assets []releaseAsset, platform, arch, cuda string, vulkan bool) []releaseAsset {
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	var cpu, vk releaseAsset
+	var best []releaseAsset
+	level := 0
+	for _, a := range assets {
+		name := strings.ToLower(a.Name)
+		if !strings.HasPrefix(name, "llama-") {
+			continue
+		}
+		switch platform {
+		case "darwin":
+			if strings.HasSuffix(name, "-bin-macos-"+arch+".tar.gz") {
+				return []releaseAsset{a}
+			}
+		case "linux":
+			if strings.HasSuffix(name, "-bin-ubuntu-"+arch+".tar.gz") || strings.HasSuffix(name, "-bin-linux-"+arch+".tar.gz") {
+				return []releaseAsset{a}
+			}
+		case "windows":
+			suffix := "-" + arch + ".zip"
+			if strings.HasSuffix(name, "-bin-win-cpu"+suffix) {
+				cpu = a
+			}
+			if strings.HasSuffix(name, "-bin-win-vulkan"+suffix) {
+				vk = a
+			}
+			_, tail, ok := strings.Cut(name, "-bin-win-cuda-")
+			if !ok || !strings.HasSuffix(tail, suffix) {
+				continue
+			}
+			n := cudaLevel(strings.TrimSuffix(tail, suffix))
+			if n <= level || n > cudaLevel(cuda) {
+				continue
+			}
+			for _, lib := range assets {
+				if lib.Name == "cudart-llama-bin-win-cuda-"+tail {
+					best = []releaseAsset{a, lib}
+					level = n
+					break
+				}
+			}
+		}
+	}
+	if len(best) > 0 {
+		return best
+	}
+	if vulkan && vk.Name != "" {
+		return []releaseAsset{vk}
+	}
+	if cpu.Name != "" {
+		return []releaseAsset{cpu}
+	}
+	return nil
+}
+
+func UpdateLlamaServer(ctx context.Context, mode string) (result LlamaRelease, err error) {
 	client := &http.Client{Timeout: 30 * time.Second}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://github.com/ggml-org/llama.cpp/releases/latest", nil)
+	tag, assets, err := officialBuild(ctx, client)
 	if err != nil {
-		return LlamaRelease{}, err
+		return result, err
 	}
-	request.Header.Set("User-Agent", "ModelDock/1.0")
-	response, err := client.Do(request)
+	// CUDA archives can total several hundred MB. Keep metadata requests short.
+	client.Timeout = 15 * time.Minute
+	cuda := ""
+	vulkan := false
+	if stdruntime.GOOS == "windows" && mode != "cpu" {
+		cuda = host.NvidiaCUDAVersion(ctx)
+		_, e := os.Stat(filepath.Join(os.Getenv("SystemRoot"), "System32", "vulkan-1.dll"))
+		vulkan = e == nil
+	}
+	packages := choosePackages(assets, stdruntime.GOOS, stdruntime.GOARCH, cuda, vulkan)
+	if len(packages) == 0 {
+		return result, fmt.Errorf("官方 %s 没有匹配 %s/%s 且可校验的安装包", tag, stdruntime.GOOS, stdruntime.GOARCH)
+	}
+	root := filepath.Join(ConfiguredRoot(), "llama.cpp")
+	if err = os.MkdirAll(root, 0755); err != nil {
+		return result, err
+	}
+	dir, err := os.MkdirTemp(root, tag+"-")
 	if err != nil {
-		return LlamaRelease{}, fmt.Errorf("读取 llama.cpp Release 失败: %w", err)
+		return result, err
 	}
-	response.Body.Close()
-	if response.Request == nil || response.Request.URL == nil {
-		return LlamaRelease{}, fmt.Errorf("无法确定 llama.cpp Release 版本")
+	defer func() {
+		if err != nil {
+			os.RemoveAll(dir)
+		}
+	}()
+	target := dir
+	for i, a := range packages {
+		archive, e := downloadRelease(ctx, client, a)
+		if e != nil {
+			return result, fmt.Errorf("下载 %s 失败：%w", a.Name, e)
+		}
+		defer os.Remove(archive)
+		if err = extractArchive(archive, target); err != nil {
+			return result, err
+		}
+		if i == 0 {
+			result.Path = findServer(dir)
+			if result.Path == "" {
+				return result, fmt.Errorf("构建 %s 缺少 llama-server", tag)
+			}
+			target = filepath.Dir(result.Path)
+		}
 	}
-	tag := filepath.Base(response.Request.URL.Path)
-	assets, err := releaseAssets(ctx, client, tag)
+	result.Version, err = ProbeLlamaVersion(ctx, result.Path)
 	if err != nil {
-		return LlamaRelease{}, err
+		return result, err
 	}
-	asset, err := chooseAsset(assets)
-	if err != nil {
-		return LlamaRelease{}, err
+	if strings.HasPrefix(tag, "b") && result.Version != tag {
+		return result, fmt.Errorf("下载版本 %s 与实测版本 %s 不符，保留原配置", tag, result.Version)
 	}
-	archive, err := downloadRelease(ctx, client, asset)
-	if err != nil {
-		return LlamaRelease{}, err
-	}
-	defer os.Remove(archive)
-	root := ConfiguredRoot()
-	if root == "" {
-		root, _ = os.UserConfigDir()
-		root = filepath.Join(root, "ModelDock", "runtimes")
-	}
-	installDir := filepath.Join(root, "llama.cpp", tag)
-	if err := os.MkdirAll(installDir, 0o755); err != nil {
-		return LlamaRelease{}, err
-	}
-	if err := extractArchive(archive, installDir); err != nil {
-		return LlamaRelease{}, err
-	}
-	server := findServer(installDir)
-	if server == "" {
-		return LlamaRelease{}, fmt.Errorf("Release %s 中没有找到 llama-server 可执行文件", tag)
-	}
-	return LlamaRelease{Tag: tag, Asset: asset.Name, Path: server}, nil
-}
-
-func releaseAssets(ctx context.Context, client *http.Client, tag string) ([]releaseAsset, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://github.com/ggml-org/llama.cpp/releases/expanded_assets/"+tag, nil)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("User-Agent", "ModelDock/1.0")
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 8*1024*1024))
-	if err != nil || response.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("读取 llama.cpp Release 资产失败: %s", response.Status)
-	}
-	text := string(body)
-	var assets []releaseAsset
-	for _, block := range strings.Split(text, "<li ") {
-		start := strings.Index(block, "releases/download/")
-		if start < 0 {
-			continue
-		}
-		rest := block[start+len("releases/download/"):]
-		end := strings.IndexAny(rest, "\"'")
-		if end < 0 {
-			continue
-		}
-		path := rest[:end]
-		parts := strings.Split(path, "/")
-		if len(parts) < 2 {
-			continue
-		}
-		name := parts[len(parts)-1]
-		checksum := ""
-		if index := strings.Index(block, "sha256:"); index >= 0 {
-			checksum = strings.TrimSpace(strings.Split(strings.TrimSpace(block[index+len("sha256:"):]), "<")[0])
-		}
-		assets = append(assets, releaseAsset{Name: name, URL: "https://github.com/ggml-org/llama.cpp/releases/download/" + path, SHA256: checksum})
-	}
-	return assets, nil
-}
-
-func chooseAsset(assets []releaseAsset) (releaseAsset, error) {
-	for _, asset := range assets {
-		name := strings.ToLower(asset.Name)
-		if strings.Contains(name, "source") || !(strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, ".tar.gz")) {
-			continue
-		}
-		if stdruntime.GOOS == "darwin" && (strings.Contains(name, "macos") || strings.Contains(name, "darwin")) && ((stdruntime.GOARCH == "arm64" && strings.Contains(name, "arm64")) || (stdruntime.GOARCH == "amd64" && (strings.Contains(name, "x64") || strings.Contains(name, "x86_64")))) {
-			return asset, nil
-		}
-		if stdruntime.GOOS == "windows" && strings.Contains(name, "win") && ((stdruntime.GOARCH == "amd64" && (strings.Contains(name, "x64") || strings.Contains(name, "amd64"))) || (stdruntime.GOARCH == "arm64" && strings.Contains(name, "arm64"))) {
-			return asset, nil
-		}
-		if stdruntime.GOOS == "linux" && strings.Contains(name, "linux") && ((stdruntime.GOARCH == "amd64" && (strings.Contains(name, "x64") || strings.Contains(name, "x86_64"))) || (stdruntime.GOARCH == "arm64" && strings.Contains(name, "arm64"))) {
-			return asset, nil
-		}
-	}
-	return releaseAsset{}, fmt.Errorf("官方 Release 没有匹配当前平台 %s/%s 的 llama-server 构建包", stdruntime.GOOS, stdruntime.GOARCH)
+	result.Tag = tag
+	result.Asset = packages[0].Name
+	return result, nil
 }
 
 func downloadRelease(ctx context.Context, client *http.Client, asset releaseAsset) (string, error) {
@@ -156,14 +245,21 @@ func downloadRelease(ctx context.Context, client *http.Client, asset releaseAsse
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	keep := false
+	defer func() {
+		file.Close()
+		if !keep {
+			os.Remove(file.Name())
+		}
+	}()
 	hash := sha256.New()
 	if _, err = io.Copy(io.MultiWriter(file, hash), response.Body); err != nil {
 		return "", err
 	}
-	if asset.SHA256 != "" && !strings.EqualFold(asset.SHA256, hex.EncodeToString(hash.Sum(nil))) {
+	if !strings.EqualFold(asset.SHA256, hex.EncodeToString(hash.Sum(nil))) {
 		return "", fmt.Errorf("Release SHA-256 校验失败")
 	}
+	keep = true
 	return file.Name(), nil
 }
 
@@ -194,6 +290,7 @@ func extractTarGz(path, target string) error {
 		return err
 	}
 	defer file.Close()
+	links := map[string]string{}
 	gz, err := gzip.NewReader(file)
 	if err != nil {
 		return err
@@ -209,7 +306,20 @@ func extractTarGz(path, target string) error {
 			return err
 		}
 		name := header.Name
+		if header.Typeflag == tar.TypeSymlink {
+			if !filepath.IsLocal(name) || !filepath.IsLocal(header.Linkname) || filepath.Base(header.Linkname) != header.Linkname {
+				return fmt.Errorf("无效的动态库链接")
+			}
+			links[filepath.Join(target, name)] = header.Linkname
+			continue
+		}
 		if err := extractEntry(name, header.FileInfo().IsDir(), func() (io.ReadCloser, error) { return io.NopCloser(archive), nil }, target); err != nil {
+			return err
+		}
+	}
+	// Create only same-directory aliases after all regular files have been written.
+	for name, dest := range links {
+		if err := os.Symlink(dest, name); err != nil {
 			return err
 		}
 	}
@@ -218,7 +328,7 @@ func extractTarGz(path, target string) error {
 
 func extractEntry(name string, dir bool, open func() (io.ReadCloser, error), target string) error {
 	clean := filepath.Clean(name)
-	if clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+	if clean == "." || !filepath.IsLocal(clean) {
 		return fmt.Errorf("Release 包含非法路径")
 	}
 	destination := filepath.Join(target, clean)

@@ -101,7 +101,7 @@ func Detect(ctx context.Context) Capability {
 		}
 	}
 	if (runtime.GOOS == "windows" || runtime.GOOS == "linux") && contains(c.Capabilities, "cuda") {
-		if version := nvidiaCUDAVersion(ctx); version != "" {
+		if version := NvidiaCUDAVersion(ctx); version != "" {
 			c.Runtimes = append(c.Runtimes, Runtime{Name: "cuda", Installed: true, Version: version, Path: "nvidia-smi"})
 			c.Capabilities = replaceCapability(c.Capabilities, "cuda", "cuda "+version)
 		}
@@ -198,7 +198,7 @@ func windowsGPUs(ctx context.Context) []GPU {
 	return gpus
 }
 
-func nvidiaCUDAVersion(ctx context.Context) string {
+func NvidiaCUDAVersion(ctx context.Context) string {
 	out, err := bgexec.CommandContext(ctx, "nvidia-smi").Output()
 	if err != nil {
 		return ""

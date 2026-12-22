@@ -31,7 +31,7 @@ var llamaServer = struct {
 	baseURL  string
 	modelID  string
 	key      string
-	stderr   *bytes.Buffer
+	stderr   *llamaLog
 	lastUsed time.Time
 	idle     *time.Timer
 }{}
@@ -68,14 +68,7 @@ func llamaCPPGenerate(ctx context.Context, m model.Manifest, input Input) (strin
 	baseURL := llamaServer.baseURL
 	client := &http.Client{Timeout: 0}
 	if err = waitForLlamaServer(ctx, client, baseURL, llamaServer.done, func() error { return nil }, llamaServer.stderr); err != nil {
-		stderrText := ""
-		if llamaServer.stderr != nil {
-			stderrText = strings.TrimSpace(llamaServer.stderr.String())
-		}
 		stopLlamaServerLocked()
-		if strings.Contains(strings.ToLower(stderrText), "unknown pre-tokenizer type") {
-			return "", fmt.Errorf("当前 llama.cpp 版本不支持该模型的 qwen4 tokenizer，请在“运行时设置”中更新 llama.cpp 后重试。原始信息：%s", stderrText)
-		}
 		return "", err
 	}
 	messages := input.Messages
@@ -300,7 +293,7 @@ func startLlamaServerLocked(ctx context.Context, key, server, modelPath, mmproj 
 		args = append(args, "--n-gpu-layers", strconv.Itoa(layers))
 	}
 	cmd := bgexec.Command(server, args...)
-	stderr := &bytes.Buffer{}
+	stderr := &llamaLog{}
 	cmd.Stderr = stderr
 	if err = cmd.Start(); err != nil {
 		return fmt.Errorf("start llama-server: %w", err)
@@ -313,9 +306,6 @@ func startLlamaServerLocked(ctx context.Context, key, server, modelPath, mmproj 
 	if err = waitForLlamaServer(ctx, client, baseURL, done, func() error { return waitErr }, stderr); err != nil {
 		_ = cmd.Process.Kill()
 		<-done
-		if strings.Contains(strings.ToLower(stderr.String()), "unknown pre-tokenizer type") {
-			return fmt.Errorf("当前 llama.cpp 版本不支持该模型的 qwen4 tokenizer，请在“运行时设置”中更新 llama.cpp 后重试。原始信息：%s", strings.TrimSpace(stderr.String()))
-		}
 		return err
 	}
 	llamaServer.cmd, llamaServer.done, llamaServer.baseURL = cmd, done, baseURL
@@ -434,7 +424,7 @@ func StopLlamaCPP() {
 	stopLlamaServerLocked()
 }
 
-func waitForLlamaServer(ctx context.Context, client *http.Client, baseURL string, done <-chan struct{}, waitErr func() error, stderr *bytes.Buffer) error {
+func waitForLlamaServer(ctx context.Context, client *http.Client, baseURL string, done <-chan struct{}, waitErr func() error, stderr *llamaLog) error {
 	timer := time.NewTimer(3 * time.Minute)
 	defer timer.Stop()
 	ticker := time.NewTicker(500 * time.Millisecond)
@@ -446,7 +436,7 @@ func waitForLlamaServer(ctx context.Context, client *http.Client, baseURL string
 			if err == nil {
 				err = errors.New("llama-server exited before becoming ready")
 			}
-			return fmt.Errorf("llama-server stopped during model loading: %w: %s", err, strings.TrimSpace(stderr.String()))
+			return loadError(stderr.String(), err)
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:

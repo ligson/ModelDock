@@ -2115,7 +2115,13 @@ func (s *Server) detectHost(ctx context.Context) host.Capability {
 	return capability
 }
 func (s *Server) host(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.detectHost(r.Context()))
+	capability := s.detectHost(r.Context())
+	for i, engine := range capability.Runtimes {
+		if engine.Name == "llama.cpp" && engine.Installed {
+			capability.Runtimes[i].Version, _ = runtime.ProbeLlamaVersion(r.Context(), engine.Path)
+		}
+	}
+	writeJSON(w, capability)
 }
 
 func (s *Server) monitor(w http.ResponseWriter, r *http.Request) {
@@ -3154,10 +3160,9 @@ func (s *Server) updateLlamaRuntime(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
-	runtime.StopLlamaServer()
-	result, err := runtime.UpdateLlamaServer(ctx)
+	result, err := runtime.UpdateLlamaServer(ctx, s.DB.Setting(ctx, "runtime.llama_cpp.mode", "cuda"))
 	if err != nil {
 		http.Error(w, "llama.cpp 更新失败："+err.Error(), http.StatusBadGateway)
 		return
@@ -3166,8 +3171,9 @@ func (s *Server) updateLlamaRuntime(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "llama.cpp 已下载，但保存运行时路径失败", http.StatusInternalServerError)
 		return
 	}
+	runtime.StopLlamaServer()
 	_ = os.Setenv("MODELDOCK_LLAMA_CPP_PATH", result.Path)
-	writeJSON(w, map[string]any{"message": "llama.cpp 已从官方 GitHub Release 更新", "tag": result.Tag, "asset": result.Asset, "path": result.Path})
+	writeJSON(w, map[string]any{"message": "llama.cpp 已更新并验证 " + result.Version, "version": result.Version, "tag": result.Tag, "asset": result.Asset, "path": result.Path})
 }
 
 func (s *Server) checkAppUpdate(w http.ResponseWriter, r *http.Request) {
@@ -3439,7 +3445,7 @@ func (s *Server) runtimeEngines(w http.ResponseWriter, r *http.Request) {
 			Source: "主机探测",
 		})
 	}
-	writeJSON(w, map[string]any{"engines": engines})
+	writeJSON(w, map[string]any{"engines": engines, "serverVersion": version.Tag()})
 }
 
 func settingInt(database *db.DB, ctx context.Context, key string, fallback int) int {
@@ -3738,12 +3744,11 @@ func discoverLlamaEngine(configured, root string) runtimeEngine {
 			continue
 		}
 		e.Installed, e.Path, e.Source = true, p, "已配置"
-		if out, err := bgexec.Command(p, "--version").CombinedOutput(); err == nil {
-			e.Version = strings.TrimSpace(string(out))
-			if len(e.Version) > 120 {
-				e.Version = e.Version[:120]
-			}
+		if strings.HasPrefix(strings.ToLower(filepath.Base(p)), "llama-cli") {
+			p = filepath.Join(filepath.Dir(p), strings.Replace(filepath.Base(p), "llama-cli", "llama-server", 1))
+			e.Path = p
 		}
+		e.Version, _ = runtime.ProbeLlamaVersion(context.Background(), p)
 		return e
 	}
 	return e

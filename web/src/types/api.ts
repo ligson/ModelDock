@@ -12,7 +12,7 @@ export interface StorageRoot { id: string; path: string; name: string; default: 
 export interface RuntimePlan { adapter: string; label: string; status: string; reason: string; setup?: string[]; inputs?: string[]; outputs?: string[] }
 export interface RuntimeDirectory { root: string; available: boolean; runtimes: Array<{ name: string; installed: boolean }> }
 export interface RuntimeEngine { name: string; installed: boolean; path?: string; version?: string; mode: string; apiPort: number; source: string; managed?: boolean; healthy?: boolean; autoUpdate?: boolean; detail?: string; contextSize?: number; gpuLayers?: number; flashAttention?: boolean; maxTokens?: number; recommendedContext?: number; recommendedGpuLayers?: number; threads?: number; threadsBatch?: number; batchSize?: number; ubatchSize?: number; parallel?: number; continuousBatching?: boolean; mmap?: boolean; mlock?: boolean; numa?: string; ropeScaling?: string; ropeScale?: string; ropeFreqBase?: string; ropeFreqScale?: string; cacheTypeK?: string; cacheTypeV?: string; seed?: string; threadsHttp?: number; keep?: number; noKvOffload?: boolean; splitMode?: string; tensorSplit?: string; mainGpu?: number }
-export interface RuntimeEngines { engines: RuntimeEngine[] }
+export interface RuntimeEngines { serverVersion?: string; engines: RuntimeEngine[] }
 export interface OllamaModel { id: string; name: string; source: string; downloads?: number; tags?: string[] }
 export interface OllamaStatus { baseURL: string; connected: boolean; models: OllamaModel[]; error?: string }
 export interface ProxyConfig { mode: 'system' | 'manual' | 'direct' | string; url: string; effective: string }

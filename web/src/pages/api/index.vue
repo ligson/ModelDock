@@ -1,6 +1,7 @@
 <template>
   <div class="page api-page">
     <a-page-header title="本地 API" sub-title="llama-server 原生 OpenAI 兼容接口" />
+    <RuntimeError v-if="startError" :error="startError" />
     <a-tabs v-model:active-key="activeTab" class="api-tabs"><a-tab-pane key="service" tab="服务设置"><a-card title="服务连接" style="margin-top:16px">
       <a-alert type="info" show-icon message="llama-server 原生 OpenAI API" description="ModelDock 负责管理模型和参数，外部客户端直接连接 llama-server。API Key 会随启动参数传入。" />
       <a-space wrap class="auth-controls">
@@ -80,6 +81,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import RuntimeError from '../../components/RuntimeError.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { api } from '../../services/api'
@@ -103,7 +105,8 @@ async function load(){const [config, modelList, status, runtimes]=await Promise.
 async function loadMetrics(){try{const next=await api.llamaMetrics();const now=Date.now();const tokens=Number(next['llamacpp:tokens_predicted_total']||0);if(previousAt.value>0&&now>previousAt.value){realtimeSpeed.value=Math.max(0,(tokens-previousTokens.value)*1000/(now-previousAt.value))}previousTokens.value=tokens;previousAt.value=now;metrics.value=next;const [tokenSummary, requestSummary]=await Promise.all([api.llamaTokenSummary(),api.apiSummary()]);summary.value=tokenSummary;callSummary.value=requestSummary}catch{metrics.value={}}}
 async function save(){saving.value=true;try{const result=await api.saveAPIConfig({enabled:true,key:key.value});keyConfigured.value=result.keyConfigured;key.value='';message.success('llama-server API 设置已保存')}catch(error){message.error(error instanceof Error?error.message:'保存 API 设置失败')}finally{saving.value=false}}
 async function saveRuntime(){runtimeSaving.value=true;try{const result=await api.saveRuntimeEngine({path:engine.value?.path||'',mode:engine.value?.mode||'cuda',apiPort:apiPort.value,contextSize:contextSize.value,gpuLayers:gpuLayers.value,maxTokens:maxTokens.value,flashAttention:flashAttention.value,threads:threads.value,threadsBatch:threadsBatch.value,batchSize:batchSize.value,ubatchSize:ubatchSize.value,parallel:parallel.value,continuousBatching:continuousBatching.value,mmap:mmap.value,mlock:mlock.value,numa:numa.value,ropeScaling:engine.value?.ropeScaling||'none',ropeScale:engine.value?.ropeScale||'',ropeFreqBase:engine.value?.ropeFreqBase||'',ropeFreqScale:engine.value?.ropeFreqScale||'',cacheTypeK:engine.value?.cacheTypeK||'auto',cacheTypeV:engine.value?.cacheTypeV||'auto',seed:engine.value?.seed||'',threadsHttp:engine.value?.threadsHttp||0,keep:engine.value?.keep||0,noKvOffload:engine.value?.noKvOffload||false,splitMode:engine.value?.splitMode||'auto',tensorSplit:engine.value?.tensorSplit||'',mainGpu:engine.value?.mainGpu??-1});engine.value=result.engines.find((item:any)=>item.name==='llama.cpp');message.success('模型服务参数已保存，请重新启动模型服务')}catch(error){message.error(error instanceof Error?error.message:'保存模型服务参数失败')}finally{runtimeSaving.value=false}}
-async function startNative(){nativeStarting.value=true;try{const result=await api.startLlama(selectedModelId.value);nativeRunning.value=true;nativeURL.value=result.openAIBaseURL;syncLogPolling();message.success(`本地模型服务已启动：${result.openAIBaseURL}`)}catch(error){message.error(error instanceof Error?error.message:'启动本地模型服务失败')}finally{nativeStarting.value=false}}
+const startError = ref('')
+async function startNative(){startError.value='';nativeStarting.value=true;try{const result=await api.startLlama(selectedModelId.value);nativeRunning.value=true;nativeURL.value=result.openAIBaseURL;syncLogPolling();message.success(`本地模型服务已启动：${result.openAIBaseURL}`)}catch(error){startError.value=error instanceof Error?error.message:'启动本地模型服务失败'}finally{nativeStarting.value=false}}
 async function stopNative(){try{await api.stopLlama();nativeRunning.value=false;nativeURL.value='';nativeLog.value='';syncLogPolling();message.success('本地模型服务已停止')}catch(error){message.error(error instanceof Error?error.message:'停止本地模型服务失败')}}
 async function refreshNativeStatus(){try{const status=await api.llamaStatus();nativeRunning.value=status.running;nativeURL.value=status.openAIBaseURL;nativeLog.value=status.log||'';await loadMetrics();syncLogPolling()}catch(error){message.error(error instanceof Error?error.message:'读取本地模型服务状态失败')}}
 async function copyBaseURL(){try{await navigator.clipboard.writeText(displayBaseURL.value);message.success('Base URL 已复制')}catch{message.warning('复制失败，请手动选择地址')}}
